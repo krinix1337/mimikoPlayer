@@ -1226,6 +1226,9 @@ class AppLocalizationsRu extends AppLocalizations {
   String get accountConnected => 'Подключено';
 
   @override
+  String get accountSignIn => 'Войти';
+
+  @override
   String get accountSignOut => 'Выйти';
 
   @override
@@ -1772,4 +1775,12 @@ class AppLocalizationsRu extends AppLocalizations {
 
   @override
   String get settingsStorageSubtitle => 'Кэш, загрузки и база';
+
+  @override
+  String get trackListCopy => 'Скопировать список треков';
+
+  @override
+  String trackListCopied(int count) {
+    return 'Скопировано треков: $count';
+  }
 }

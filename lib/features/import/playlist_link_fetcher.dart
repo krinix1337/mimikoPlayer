@@ -30,7 +30,8 @@ final class PlaylistLinkRows extends PlaylistLinkResult {
 /// плейлисты.
 final class PlaylistLinkFetcher {
   PlaylistLinkFetcher({required this.soundCloud, Dio? dio})
-    : _dio =
+    : _ownsDio = dio == null,
+      _dio =
           dio ??
           Dio(
             BaseOptions(
@@ -42,6 +43,7 @@ final class PlaylistLinkFetcher {
 
   final SoundCloudSource? soundCloud;
   final Dio _dio;
+  final bool _ownsDio;
 
   static final _url = RegExp(r'https?://[^\s<>"]+', caseSensitive: false);
 
@@ -51,16 +53,25 @@ final class PlaylistLinkFetcher {
     if (yandex != null) return PlaylistLinkYandex(yandex.remotePlaylistId);
 
     final match = _url.firstMatch(text);
-    final uri = match == null ? null : Uri.tryParse(match.group(0)!);
+    final rawUrl = match
+        ?.group(0)!
+        .replaceFirst(RegExp(r'[.,;:!?)}\]]+$'), '');
+    final uri = rawUrl == null ? null : Uri.tryParse(rawUrl);
     if (uri == null) return null;
     final host = uri.host.toLowerCase();
-    if (host.endsWith('spotify.com')) return _spotify(uri);
-    if (host.endsWith('soundcloud.com')) {
+    if (host == 'spotify.com' || host.endsWith('.spotify.com')) {
+      return _spotify(uri);
+    }
+    if (host == 'soundcloud.com' || host.endsWith('.soundcloud.com')) {
       final rows = await soundCloud?.playlistRows(uri.toString());
       if (rows == null || rows.rows.isEmpty) return null;
       return PlaylistLinkRows(title: rows.title, rows: rows.rows);
     }
     return null;
+  }
+
+  void dispose() {
+    if (_ownsDio) _dio.close(force: true);
   }
 
   /// Встраиваемая страница Spotify отдаёт трек-лист в `__NEXT_DATA__`
@@ -88,7 +99,7 @@ final class PlaylistLinkFetcher {
         if (track is Map &&
             '${track['title'] ?? ''}'.trim().isNotEmpty &&
             '${track['subtitle'] ?? ''}'.trim().isNotEmpty)
-          '${'${track['subtitle']}'.split(',').first.trim()} - '
+          '${'${track['subtitle']}'.trim()} - '
               '${'${track['title']}'.trim()}',
     ];
     if (rows.isEmpty) return null;

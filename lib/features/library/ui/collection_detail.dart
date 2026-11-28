@@ -7,6 +7,7 @@ import 'package:go_router/go_router.dart';
 
 import '../../../app_providers.dart';
 import '../playlist_cover.dart';
+import '../track_list_text.dart';
 import '../../../core/db/daos/library_dao.dart';
 import '../../../core/platform/mimiko_platform.dart';
 import '../../../core/sources/source_dto.dart';
@@ -26,6 +27,7 @@ import 'collection_facets.dart';
 import 'collection_screen.dart' show SectionHeader, showSortSheet;
 import '../../../widgets/expressive_loader.dart';
 import '../../../widgets/fab_menu.dart';
+import '../../../widgets/play_shuffle_row.dart';
 
 /// Один раздел коллекции на весь экран: заголовок, счётчик, play/shuffle
 /// и список с тем же сортиром, что и на главной.
@@ -103,6 +105,12 @@ class _CollectionKindScreenState extends ConsumerState<CollectionKindScreen> {
                 tooltip: l.collectionDownloadAllLikes,
                 icon: const Icon(Icons.download_rounded),
                 onPressed: () => _downloadAll(context, ref),
+              ),
+            if (shown.isNotEmpty)
+              IconButton(
+                tooltip: l.trackListCopy,
+                icon: const Icon(Icons.content_copy_rounded),
+                onPressed: () => copyTrackList(context, shown),
               ),
             IconButton(
               tooltip: l.collectionSort,
@@ -868,37 +876,26 @@ class _PlaylistScreenState extends ConsumerState<PlaylistScreen> {
                               title: l.collectionCount(rows.length),
                             ),
                             const SizedBox(height: 10),
-                            Row(
-                              children: [
-                                FilledButton.icon(
-                                  onPressed: rows.isEmpty
-                                      ? null
-                                      : () => _play(
-                                          context,
-                                          ref,
-                                          rows,
-                                          0,
-                                          title: value.overview.title,
-                                        ),
-                                  icon: const Icon(Icons.play_arrow_rounded),
-                                  label: Text(l.collectionPlayAll),
-                                ),
-                                const SizedBox(width: 10),
-                                OutlinedButton.icon(
-                                  onPressed: rows.isEmpty
-                                      ? null
-                                      : () => _play(
-                                          context,
-                                          ref,
-                                          rows,
-                                          0,
-                                          title: value.overview.title,
-                                          shuffle: true,
-                                        ),
-                                  icon: const Icon(Icons.shuffle_rounded),
-                                  label: Text(l.collectionShuffleAll),
-                                ),
-                              ],
+                            PlayShuffleRow(
+                              onPlay: rows.isEmpty
+                                  ? null
+                                  : () => _play(
+                                      context,
+                                      ref,
+                                      rows,
+                                      0,
+                                      title: value.overview.title,
+                                    ),
+                              onShuffle: rows.isEmpty
+                                  ? null
+                                  : () => _play(
+                                      context,
+                                      ref,
+                                      rows,
+                                      0,
+                                      title: value.overview.title,
+                                      shuffle: true,
+                                    ),
                             ),
                           ],
                         ),
@@ -931,6 +928,12 @@ class _PlaylistScreenState extends ConsumerState<PlaylistScreen> {
                           tooltip: l.collectionShare,
                           icon: const Icon(Icons.share_rounded),
                           onPressed: () => _share(context, ref, value.overview),
+                        ),
+                      if (rows.isNotEmpty)
+                        IconButton(
+                          tooltip: l.trackListCopy,
+                          icon: const Icon(Icons.content_copy_rounded),
+                          onPressed: () => copyTrackList(context, rows),
                         ),
                       IconButton(
                         tooltip: l.playlistCoverChange,
@@ -1062,8 +1065,8 @@ class _PlaylistScreenState extends ConsumerState<PlaylistScreen> {
         .db
         .libraryDao
         .deleteLocalPlaylist(overview.id);
-    ref.invalidate(playlistsProvider);
     if (!context.mounted) return;
+    ref.invalidate(playlistsProvider);
     Navigator.of(context).maybePop();
     messenger.showSnackBar(SnackBar(content: Text(l.playlistDeleted)));
   }

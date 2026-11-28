@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:cached_network_image/cached_network_image.dart';
@@ -86,10 +87,7 @@ class TrackCover extends StatelessWidget {
     }
 
     if (value.startsWith('data:')) {
-      final comma = value.indexOf(',');
-      final bytes = comma == -1
-          ? null
-          : base64Decode(value.substring(comma + 1));
+      final bytes = _decodeDataUri(value);
       if (bytes == null) return _Fallback(scheme: scheme, size: size);
       return Image.memory(
         bytes,
@@ -101,9 +99,10 @@ class TrackCover extends StatelessWidget {
     }
 
     if (!value.startsWith('http://') && !value.startsWith('https://')) {
-      final path = Uri.parse(value).toFilePath();
+      final file = _parseFileUri(value);
+      if (file == null) return _Fallback(scheme: scheme, size: size);
       return Image.file(
-        File(path),
+        file,
         fit: BoxFit.cover,
         cacheWidth: _cacheWidth,
         gaplessPlayback: true,
@@ -127,6 +126,28 @@ class TrackCover extends StatelessWidget {
   /// картинка не декодировалась, и плитки оставались серыми квадратами.
   int? get _cacheWidth =>
       size.isFinite ? (size * 3).round().clamp(48, 1024) : null;
+}
+
+Uint8List? _decodeDataUri(String value) {
+  final comma = value.indexOf(',');
+  if (comma == -1) return null;
+  try {
+    return base64Decode(value.substring(comma + 1));
+  } on FormatException {
+    return null;
+  }
+}
+
+File? _parseFileUri(String value) {
+  try {
+    final uri = Uri.tryParse(value);
+    if (uri != null && uri.scheme == 'file') {
+      return File(uri.toFilePath());
+    }
+    return File(value);
+  } on Object {
+    return null;
+  }
 }
 
 class _Fallback extends StatelessWidget {
@@ -199,7 +220,9 @@ class _BlurredCoverState extends State<BlurredCover> {
   @override
   void didUpdateWidget(BlurredCover oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.url != widget.url || oldWidget.blur != widget.blur) {
+    if (oldWidget.url != widget.url ||
+        oldWidget.blur != widget.blur ||
+        (_wantsBlur && _key != '${widget.url}|$_sigma')) {
       _resolve();
     }
   }
@@ -250,8 +273,12 @@ class _BlurredCoverState extends State<BlurredCover> {
     ).resolve(createLocalImageConfiguration(context));
     final listener = ImageStreamListener((info, _) async {
       _unlisten();
-      final blurred = await _blur(info.image, screen);
-      info.dispose();
+      final ui.Image? blurred;
+      try {
+        blurred = await _blur(info.image, screen);
+      } finally {
+        info.dispose();
+      }
       if (blurred == null) return;
       _cache[key] = blurred;
       if (_cache.length > _cacheSize) _cache.remove(_cache.keys.first);
@@ -299,15 +326,11 @@ class _BlurredCoverState extends State<BlurredCover> {
       return CachedNetworkImageProvider(value);
     }
     if (value.startsWith('data:')) {
-      final comma = value.indexOf(',');
-      if (comma == -1) return null;
-      return MemoryImage(base64Decode(value.substring(comma + 1)));
+      final bytes = _decodeDataUri(value);
+      return bytes == null ? null : MemoryImage(bytes);
     }
-    try {
-      return FileImage(File(Uri.parse(value).toFilePath()));
-    } on Object {
-      return null;
-    }
+    final file = _parseFileUri(value);
+    return file == null ? null : FileImage(file);
   }
 
   @override
@@ -363,18 +386,21 @@ class _BlurredCoverState extends State<BlurredCover> {
     // Локальные файлы и офлайн-обложки: у них нет http-адреса, а фон нужен.
     final Image image;
     if (value.startsWith('data:')) {
-      final comma = value.indexOf(',');
-      if (comma == -1) return fallback;
+      final bytes = _decodeDataUri(value);
+      if (bytes == null) return fallback;
       image = Image.memory(
-        base64Decode(value.substring(comma + 1)),
+        bytes,
         fit: BoxFit.cover,
         cacheWidth: cacheWidth,
         filterQuality: quality,
         gaplessPlayback: true,
+        errorBuilder: (_, _, _) => fallback,
       );
     } else {
+      final file = _parseFileUri(value);
+      if (file == null) return fallback;
       image = Image.file(
-        File(Uri.parse(value).toFilePath()),
+        file,
         fit: BoxFit.cover,
         cacheWidth: cacheWidth,
         filterQuality: quality,

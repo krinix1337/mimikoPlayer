@@ -13,7 +13,7 @@
 
     <application
         android:label="${appLabel}"
-        android:name="${applicationName}"
+        android:name=".MimikoApplication"
         android:icon="@mipmap/ic_launcher">
         <!-- Скачанный APK отдаётся системному установщику через content://,
              иначе Android 7+ блокирует file://. -->

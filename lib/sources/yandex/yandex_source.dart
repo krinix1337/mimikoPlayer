@@ -67,6 +67,8 @@ class YandexSource implements MusicSource {
   Future<bool> completeDeviceLogin(DeviceLogin login) =>
       _requireAuth().completeDeviceLogin(login);
 
+  void cancelDeviceLogin() => _auth?.cancelDeviceLogin();
+
   Future<void> signOut() => _requireAuth().logout();
 
   YandexAuth _requireAuth() =>
@@ -114,11 +116,15 @@ class YandexSource implements MusicSource {
   @override
   Future<List<SourceTrack>> getTracksByIds(List<RemoteTrackRef> refs) async {
     if (refs.isEmpty) return const [];
-    // Яндекс не принимает композитные id вида `track-album`: только числа.
-    final ids = refs.map((ref) => ref.remoteId).join(',');
-    final result = await _api.get('/tracks', {'track-ids': ids});
-    if (!result.isOk) return const [];
-    return YandexDto.tracks(result.data);
+    // Яндекс не принимает композитные id вида `track-album`: только числа,
+    // и слишком длинный query режет, поэтому делим запрос по 50 id.
+    final out = <SourceTrack>[];
+    for (var i = 0; i < refs.length; i += 50) {
+      final batch = refs.sublist(i, (i + 50).clamp(0, refs.length));
+      final part = await _fetchTrackBatch(batch);
+      if (part != null) out.addAll(part);
+    }
+    return out;
   }
 
   /// Лайки и «нелюбимое» аккаунта: эндпоинт отдаёт только пары id/albumId,
@@ -130,10 +136,12 @@ class YandexSource implements MusicSource {
   /// Сколько лайков пришло в последнем ответе: сравнение с числом
   /// разрезолвленных показывает, потерялись ли треки в пачках.
   int lastLikesExpected = 0;
+  bool lastLikesOk = false;
 
   Future<List<LikedTrack>> likedTracks({int? limit}) async {
     final tracks = await _libraryTracks('likes', limit: limit);
     lastLikesExpected = _lastLibraryExpected;
+    lastLikesOk = _lastLibraryOk;
     return tracks;
   }
 
@@ -141,24 +149,30 @@ class YandexSource implements MusicSource {
   Future<List<LikedTrack>> dislikedTracks({int? limit}) async {
     final tracks = await _libraryTracks('dislikes', limit: limit);
     lastDislikesExpected = _lastLibraryExpected;
+    lastDislikesOk = _lastLibraryOk;
     return tracks;
   }
 
   int lastDislikesExpected = 0;
+  bool lastDislikesOk = false;
   int _lastLibraryExpected = 0;
+  bool _lastLibraryOk = false;
 
   Future<List<LikedTrack>> _libraryTracks(String kind, {int? limit}) async {
-    final uid = auth is AuthReady ? (auth as AuthReady).uid : null;
+    _lastLibraryExpected = 0;
+    _lastLibraryOk = false;
+    final uid = await _ensureUid();
     if (uid == null) return const [];
 
     final result = await _api.get('/users/$uid/$kind/tracks');
+    if (!result.isOk) return const [];
     final library = result.asMap?['library'];
     final pairs = library is Map ? library['tracks'] : null;
     if (pairs is! List) return const [];
 
     final entries = <(RemoteTrackRef, DateTime?)>[
       for (final pair in (limit == null ? pairs : pairs.take(limit)))
-        if (pair is Map)
+        if (pair is Map && pair['id'] != null)
           (
             RemoteTrackRef(
               SourceId.yandex,
@@ -180,20 +194,25 @@ class YandexSource implements MusicSource {
 
     _lastLibraryExpected = refs.length;
     final liked = <LikedTrack>[];
+    var allBatchesOk = true;
     for (var i = 0; i < refs.length; i += 50) {
-      final batch = await getTracksByIds(
-        refs.sublist(i, (i + 50).clamp(0, refs.length)),
-      );
+      final chunk = refs.sublist(i, (i + 50).clamp(0, refs.length));
+      final batch = await _fetchTrackBatch(chunk);
+      if (batch == null) {
+        allBatchesOk = false;
+        continue;
+      }
       for (final track in batch) {
         liked.add(LikedTrack(track, likedAt: byId[track.ref.remoteId]));
       }
     }
+    _lastLibraryOk = allBatchesOk;
     return liked;
   }
 
   /// null — список не получен (нет входа или ошибка сети), а не «пусто».
   Future<List<PlaylistSummary>?> playlists() async {
-    final uid = auth is AuthReady ? (auth as AuthReady).uid : null;
+    final uid = await _ensureUid();
     if (uid == null) return null;
 
     final result = await _api.get('/users/$uid/playlists/list');
@@ -215,7 +234,7 @@ class YandexSource implements MusicSource {
 
   /// Плейлисты, которые пользователь лайкнул у других авторов.
   Future<List<PlaylistSummary>?> likedPlaylists() async {
-    final uid = auth is AuthReady ? (auth as AuthReady).uid : null;
+    final uid = await _ensureUid();
     if (uid == null) return null;
     final result = await _api.get('/users/$uid/likes/playlists');
     if (!result.isOk) return null;
@@ -243,7 +262,7 @@ class YandexSource implements MusicSource {
 
   @override
   Future<PlaylistSnapshot?> getPlaylist(String remotePlaylistId) async {
-    final uid = auth is AuthReady ? (auth as AuthReady).uid : null;
+    final uid = await _ensureUid();
     if (uid == null) return null;
 
     // Понравившийся чужой плейлист приходит как «ownerUid:kind»: запрашивать
@@ -260,18 +279,10 @@ class YandexSource implements MusicSource {
     final first = fetched.isEmpty ? null : fetched.first;
     if (first == null) return null;
 
-    // `/playlists` отдаёт только короткие ссылки `{id, albumId}` — без
-    // названий, артистов и длительности. Если скормить их ingest напрямую,
-    // у всех треков оказывается один и тот же пустой отпечаток, и плейлист
-    // схлопывается в одну случайную песню. Чужие публичные плейлисты уже
-    // приходят с полными объектами внутри `track`; их берём как есть.
-    final nested = _nestedPlaylistTracks(first['tracks']);
-    final refs = playlistTrackRefs(first['tracks']);
-    final tracks = nested.isNotEmpty
-        ? nested
-        : await _resolvePlaylistTracks(refs);
-    // Частично разрешённый плейлист не импортируем: импорт заменяет связи
-    // целиком, и обрезанный список стёр бы то, что уже есть.
+    // `/playlists` отдаёт короткие ссылки `{id, albumId}`, а публичные —
+    // полные объекты `{id, track: {...}}`, иногда вперемешку.
+    final tracks = await _resolvePlaylistItems(first['tracks']);
+    // При сетевом отказе импорт не заменяет локальный плейлист пустотой.
     if (tracks == null) return null;
 
     return PlaylistSnapshot(
@@ -290,17 +301,44 @@ class YandexSource implements MusicSource {
     );
   }
 
-  /// Полные треки из публичного плейлиста: элемент выглядит как
-  /// `{id, timestamp, track: {...}}`. Собственные плейлисты так не отдают.
-  static List<SourceTrack> _nestedPlaylistTracks(Object? value) => [
+  /// Короткие ссылки из смешанного плейлиста (у которых нет вложенного `track`).
+  static List<RemoteTrackRef> missingPlaylistRefs(Object? value) => [
     for (final item in (value is List ? value : const <Object>[]))
-      if (item is Map && item['track'] is Map)
-        YandexDto.track(Map<String, dynamic>.from(item['track'] as Map)),
+      if (item is Map && item['track'] is! Map && item['id'] != null)
+        RemoteTrackRef(
+          SourceId.yandex,
+          '${item['id']}',
+          albumId: item['albumId'] == null ? null : '${item['albumId']}',
+        ),
   ];
+
+  /// Собирает итоговый список треков из вложенных объектов и дозагруженного
+  /// батча, сохраняя порядок и повторы исходного плейлиста.
+  static List<SourceTrack> assemblePlaylistTracks(
+    Object? rawItems,
+    Iterable<SourceTrack> resolvedBatch,
+  ) {
+    final byRemote = {
+      for (final track in resolvedBatch) track.ref.remoteId: track,
+    };
+    final out = <SourceTrack>[];
+    for (final item in (rawItems is List ? rawItems : const <Object>[])) {
+      if (item is! Map) continue;
+      if (item['track'] is Map) {
+        out.add(
+          YandexDto.track(Map<String, dynamic>.from(item['track'] as Map)),
+        );
+      } else if (item['id'] != null) {
+        final found = byRemote['${item['id']}'];
+        if (found != null) out.add(found);
+      }
+    }
+    return out;
+  }
 
   /// Только обложка плейлиста — для карточки станции без выгрузки всех треков.
   Future<String?> playlistCover(String remotePlaylistId) async {
-    final uid = auth is AuthReady ? (auth as AuthReady).uid : null;
+    final uid = await _ensureUid();
     if (uid == null) return null;
     final parts = remotePlaylistId.split(':');
     final owner = parts.length == 2 ? parts.first : uid;
@@ -340,19 +378,21 @@ class YandexSource implements MusicSource {
     return [for (final ref in refs) ?byRemote[ref.remoteId]];
   }
 
-  Future<List<SourceTrack>?> _resolvePlaylistTracks(
-    List<RemoteTrackRef> refs,
-  ) async {
-    if (refs.isEmpty) return const [];
+  Future<List<SourceTrack>?> _resolvePlaylistItems(Object? rawItems) async {
+    if (rawItems is! List || rawItems.isEmpty) return const [];
+    final missing = missingPlaylistRefs(rawItems);
+    if (missing.isEmpty) {
+      return assemblePlaylistTracks(rawItems, const []);
+    }
+
     // Тот же размер пачки, что у лайков: длинный query Яндекс не любит.
     final batches = <List<RemoteTrackRef>>[
-      for (var i = 0; i < refs.length; i += 50)
-        refs.sublist(i, (i + 50).clamp(0, refs.length)),
+      for (var i = 0; i < missing.length; i += 50)
+        missing.sublist(i, (i + 50).clamp(0, missing.length)),
     ];
     final full = <SourceTrack>[];
-    // Пачки идут последовательно: залп из десятка запросов Яндекс режет,
-    // и тогда часть плейлистов молча не импортируется. Одну неудачную
-    // пачку повторяем, прежде чем отдать null.
+    // Пачки идут последовательно: залп из десятка запросов Яндекс режет.
+    // Одну неудачную пачку повторяем, прежде чем отдать null.
     for (final batch in batches) {
       var part = await _fetchTrackBatch(batch);
       part ??= await _fetchTrackBatch(batch);
@@ -362,12 +402,13 @@ class YandexSource implements MusicSource {
       }
       full.addAll(part);
     }
-    final ordered = orderPlaylistTracks(refs, full);
-    if (ordered.length != refs.length) {
+    final ordered = assemblePlaylistTracks(rawItems, full);
+    final rawCount = rawItems.whereType<Map>().length;
+    if (ordered.length != rawCount) {
       AppLogger.instance.warn(
-        'плейлист: разрешилось ${ordered.length} из ${refs.length} треков',
+        'плейлист: разрешилось ${ordered.length} из $rawCount треков '
+        '(вероятно, удалены из каталога)',
       );
-      return null;
     }
     return ordered;
   }
@@ -499,6 +540,7 @@ class YandexSource implements MusicSource {
 
   /// Обычный текст из supplement-ответа (без таймкодов).
   Future<Lyrics?> lyrics(String trackId) async {
+    if (!_hasAuth && _auth != null) await warmUp();
     if (!_hasAuth) return null;
     final result = await _api.supplement(trackId);
     if (!result.isOk) return null;
@@ -631,6 +673,9 @@ class YandexSource implements MusicSource {
       );
     }
 
+    if (!_hasAuth && _auth != null) {
+      await warmUp();
+    }
     if (!_hasAuth) {
       return StreamFailed(
         SourceFailure(source: id, reason: SourceFailReason.authRequired),
@@ -638,11 +683,23 @@ class YandexSource implements MusicSource {
     }
 
     await warmUp();
-    final result = await _stream.resolve(
+    var result = await _stream.resolve(
       track.ref.remoteId,
       source: id,
       preferred: preferred,
     );
+
+    if (result case StreamFailed(:final failure)
+        when failure.reason == SourceFailReason.authExpired && _auth != null) {
+      final refreshed = await _auth!.refreshAfterUnauthorized();
+      if (refreshed) {
+        result = await _stream.resolve(
+          track.ref.remoteId,
+          source: id,
+          preferred: preferred,
+        );
+      }
+    }
 
     // 403 с пометкой not-allowed у Я.Музыки означает «нужен Плюс», а не «нет
     // доступа к аккаунту».
@@ -666,12 +723,16 @@ class YandexSource implements MusicSource {
   Future<void> reportPlaybackEvent(
     SourceTrack track,
     PlaybackEventType type,
-    Duration played,
-  ) async {
-    final result = await station.feedback(
+    Duration played, {
+    String? station,
+  }) async {
+    final result = await this.station.feedback(
       trackId: track.ref.remoteId,
       type: type,
       played: played,
+      station: (station != null && station.isNotEmpty)
+          ? station
+          : YandexStation.defaultStation,
     );
     if (!result.isOk) {
       // Без этого «Моя волна» молча перестаёт учиться, а воспроизведение
@@ -691,7 +752,7 @@ class YandexSource implements MusicSource {
     required String trackId,
     required String albumId,
   }) async {
-    final uid = auth is AuthReady ? (auth as AuthReady).uid : null;
+    final uid = await _ensureUid();
     if (uid == null) return false;
 
     final current = await _api.get('/users/$uid/playlists', {'kinds': kind});
@@ -745,7 +806,7 @@ class YandexSource implements MusicSource {
     int state, {
     int previous = 0,
   }) async {
-    final uid = auth is AuthReady ? (auth as AuthReady).uid : null;
+    final uid = await _ensureUid();
     if (uid == null) return false;
 
     Future<bool> send(String kind, String action) async {
@@ -786,7 +847,7 @@ class YandexSource implements MusicSource {
     required String title,
     String visibility = 'public',
   }) async {
-    final uid = auth is AuthReady ? (auth as AuthReady).uid : null;
+    final uid = await _ensureUid();
     if (uid == null) return null;
     final result = await _api.post(
       '/users/$uid/playlists/create',
@@ -863,6 +924,11 @@ class YandexSource implements MusicSource {
   /// Тoken живёт в api; auth нужен, чтобы его продлить. Без auth источник
   /// всё равно может отдавать поток валидным токеном.
   bool get _hasAuth => _api.hasToken || (_auth?.hasUsableToken ?? false);
+
+  Future<String?> _ensureUid() async {
+    if (_auth != null) await warmUp();
+    return auth is AuthReady ? (auth as AuthReady).uid : null;
+  }
 }
 
 final class PlaylistSummary {

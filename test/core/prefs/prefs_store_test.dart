@@ -68,4 +68,25 @@ void main() {
     expect(raw, isNot(contains('github_token')));
     expect(raw, isNot(contains('github_pat_secret')));
   });
+
+  test('legacy theme_mode в JSON-кавычках восстанавливается корректно (BUG-24)', () async {
+    await db.settingsDao.setValue(legacyThemeModeKey, 'light');
+
+    final restored = await loadPrefs(db);
+    expect(restored.themeMode, ThemeMode.light);
+  });
+
+  test('legacy theme_mode голой строкой тоже восстанавливается (BUG-24)', () async {
+    await db
+        .into(db.appSettings)
+        .insertOnConflictUpdate(
+          AppSettingsCompanion.insert(
+            key: legacyThemeModeKey,
+            valueJson: 'light',
+          ),
+        );
+
+    final restored = await loadPrefs(db);
+    expect(restored.themeMode, ThemeMode.light);
+  });
 }

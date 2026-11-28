@@ -105,4 +105,61 @@ void main() {
       isFalse,
     );
   });
+
+  test(
+    'BUG-19: inline/closing метки, одинаковые метки, паузы и проверка артиста/instrumental в search',
+    () {
+      // Встроенные и закрывающие метки не отрезают текст.
+      final inline = LrcLib.parse({
+        'syncedLyrics': '[00:10.00]Первая часть [00:12.00]вторая[00:14.00]',
+      });
+      expect(inline.lines.single.text, 'Первая часть вторая');
+      expect(inline.lines.single.end, const Duration(seconds: 14));
+
+      // Одинаковые метки не дают строку нулевой длины.
+      final same = LrcLib.parse({
+        'syncedLyrics': '[00:10.00]Оригинал\n[00:10.00]Перевод\n[00:15.00]Дальше',
+      });
+      expect(same.lines[0].end, const Duration(seconds: 15));
+      expect(same.lines[1].end, const Duration(seconds: 15));
+
+      // Пустая инструментальная пауза сохраняется, чтобы lineAt не забегал вперёд.
+      final paused = LrcLib.parse({
+        'syncedLyrics': '[00:10.00]Куплет\n[00:20.00]\n[01:00.00]Припев',
+      });
+      expect(paused.lines, hasLength(3));
+      expect(paused.lines[1].text, '');
+      expect(paused.lineAt(const Duration(seconds: 40)), 1);
+
+      // pickSearchResult отсеивает instrumental и несовпадающее название/артиста.
+      final searchData = [
+        {
+          'trackName': 'Believer',
+          'artistName': 'Imagine Dragons',
+          'instrumental': true,
+          'duration': 204.0,
+          'syncedLyrics': '[00:05.00]inst',
+        },
+        {
+          'trackName': 'Believer',
+          'artistName': 'Wrong Band',
+          'duration': 204.0,
+          'syncedLyrics': '[00:05.00]чужой',
+        },
+        {
+          'trackName': 'Believer',
+          'artistName': 'Imagine Dragons',
+          'duration': 204.0,
+          'syncedLyrics': '[00:05.00]правильный',
+        },
+      ];
+      final picked = LrcLib.pickSearchResult(
+        searchData,
+        const Duration(seconds: 204),
+        title: 'Believer',
+        artist: 'Imagine Dragons',
+      );
+      expect(picked.lines.single.text, 'правильный');
+    },
+  );
 }

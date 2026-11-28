@@ -42,13 +42,30 @@ class _RemoteTrackActionsState extends ConsumerState<RemoteTrackActions> {
     unawaited(_resolveExisting());
   }
 
+  @override
+  void didUpdateWidget(RemoteTrackActions oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.track.ref.source != widget.track.ref.source ||
+        oldWidget.track.ref.remoteId != widget.track.ref.remoteId) {
+      _localId = null;
+      _ingesting = false;
+      unawaited(_resolveExisting());
+    }
+  }
+
   Future<void> _resolveExisting() async {
+    final targetRef = widget.track.ref;
     final id = await ref
         .read(appServicesProvider)
         .db
         .tracksDao
-        .localIdForRemote(widget.track.ref);
-    if (id != null && mounted) setState(() => _localId = id);
+        .localIdForRemote(targetRef);
+    if (id != null &&
+        mounted &&
+        widget.track.ref.source == targetRef.source &&
+        widget.track.ref.remoteId == targetRef.remoteId) {
+      setState(() => _localId = id);
+    }
   }
 
   Future<String?> _ensureLocal() async {
@@ -94,7 +111,7 @@ class _RemoteTrackActionsState extends ConsumerState<RemoteTrackActions> {
 
   Future<void> _download() async {
     final id = await _ensureLocal();
-    if (id == null) return;
+    if (id == null || !mounted) return;
     try {
       await ref.read(downloadControllerProvider.notifier).start(id);
     } on Object catch (error) {

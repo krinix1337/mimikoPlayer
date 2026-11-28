@@ -20,7 +20,7 @@ class YandexApi {
                 'Accept-Language': 'ru',
                 'User-Agent': AppConfig.userAgent,
               },
-              validateStatus: (status) => status != null && status < 500,
+              validateStatus: (status) => status != null && status < 600,
             ),
           );
 
@@ -100,6 +100,7 @@ class YandexApi {
           source: SourceId.yandex,
           reason: _reasonForStatus(response.statusCode),
           httpStatus: response.statusCode,
+          message: response.data?.toString(),
         ),
       );
     } on DioException catch (e) {
@@ -110,14 +111,20 @@ class YandexApi {
   YandexResponse _unwrap(Response<dynamic> response) {
     final status = response.statusCode ?? 0;
     final data = response.data;
-    if (status == 200 && data is Map) {
-      final result = data['result'];
-      if (result != null) return YandexResponse.ok(result);
-      // Некоторые эндпоинты отдают массив без обёртки.
-      return YandexResponse.ok(data);
+    if (status == 200) {
+      if (data is Map) {
+        final result = data['result'];
+        if (result != null) return YandexResponse.ok(result);
+        // Некоторые эндпоинты отдают словарь без обёртки result.
+        return YandexResponse.ok(data);
+      }
+      if (data is List) {
+        // Некоторые эндпоинты отдают массив без обёртки.
+        return YandexResponse.ok(data);
+      }
     }
     final message = data is Map
-        ? (data['error'] as Map?)?.toString() ?? data.toString()
+        ? (data['error']?.toString() ?? data.toString())
         : data?.toString();
     return YandexResponse.failure(
       SourceFailure(
@@ -137,17 +144,28 @@ class YandexApi {
     _ => SourceFailReason.remoteError,
   };
 
-  SourceFailure _fromDio(DioException e) => SourceFailure(
-    source: SourceId.yandex,
-    reason: switch (e.type) {
-      DioExceptionType.connectionTimeout ||
-      DioExceptionType.sendTimeout ||
-      DioExceptionType.receiveTimeout => SourceFailReason.network,
-      DioExceptionType.badCertificate => SourceFailReason.geoBlocked,
-      _ => SourceFailReason.network,
-    },
-    message: e.message,
-  );
+  SourceFailure _fromDio(DioException e) {
+    final status = e.response?.statusCode;
+    if (status != null) {
+      return SourceFailure(
+        source: SourceId.yandex,
+        reason: _reasonForStatus(status),
+        httpStatus: status,
+        message: e.response?.data?.toString() ?? e.message,
+      );
+    }
+    return SourceFailure(
+      source: SourceId.yandex,
+      reason: switch (e.type) {
+        DioExceptionType.connectionTimeout ||
+        DioExceptionType.sendTimeout ||
+        DioExceptionType.receiveTimeout => SourceFailReason.network,
+        DioExceptionType.badCertificate => SourceFailReason.geoBlocked,
+        _ => SourceFailReason.network,
+      },
+      message: e.message,
+    );
+  }
 }
 
 final class YandexResponse {

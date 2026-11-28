@@ -10,6 +10,7 @@ import '../../../app_providers.dart';
 import '../../../core/sources/source_dto.dart';
 import '../../../l10n/app_localizations.dart';
 import '../../../sources/yandex/yandex_auth.dart';
+import '../../../sources/yandex/yandex_source.dart';
 
 /// Вход по OAuth device flow: показываем код, пользователь подтверждает его на
 /// странице Яндекса, приложение только опрашивает выдачу токена.
@@ -31,18 +32,36 @@ class _YandexLoginSheet extends ConsumerStatefulWidget {
 class _YandexLoginSheetState extends ConsumerState<_YandexLoginSheet> {
   DeviceLogin? _login;
   String? _error;
-  bool _busy = false;
+  bool _busy = true;
+  int _attempt = 0;
+  YandexSource? _source;
 
   @override
   void initState() {
     super.initState();
-    _start();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _start();
+    });
+  }
+
+  @override
+  void dispose() {
+    _attempt++;
+    _source?.cancelDeviceLogin();
+    super.dispose();
   }
 
   Future<void> _start() async {
+    final attempt = ++_attempt;
+    _source?.cancelDeviceLogin();
+
     final source = ref.read(yandexSourceProvider);
+    _source = source;
     if (source == null) {
-      setState(() => _error = AppLocalizations.of(context).authNotBuilt);
+      setState(() {
+        _busy = false;
+        _error = AppLocalizations.of(context).authNotBuilt;
+      });
       return;
     }
 
@@ -53,27 +72,27 @@ class _YandexLoginSheetState extends ConsumerState<_YandexLoginSheet> {
     });
     try {
       final login = await source.requestDeviceLogin();
-      if (!mounted) return;
+      if (!mounted || attempt != _attempt) return;
       setState(() {
         _login = login;
-        _busy = false;
       });
 
       final ok = await source.completeDeviceLogin(login);
-      if (!mounted) return;
+      if (!mounted || attempt != _attempt) return;
+      setState(() => _busy = false);
       if (ok) {
         Navigator.of(context).pop();
       } else {
         setState(() => _error = AppLocalizations.of(context).authNotConfirmed);
       }
     } on YandexAuthException catch (e) {
-      if (!mounted) return;
+      if (!mounted || attempt != _attempt) return;
       setState(() {
         _busy = false;
         _error = e.message;
       });
     } on Object {
-      if (!mounted) return;
+      if (!mounted || attempt != _attempt) return;
       setState(() {
         _busy = false;
         _error = AppLocalizations.of(context).issueUnknown;
@@ -172,7 +191,7 @@ class _YandexLoginSheetState extends ConsumerState<_YandexLoginSheet> {
             Row(
               children: [
                 FilledButton.tonal(
-                  onPressed: _busy ? null : _start,
+                  onPressed: (_busy && login == null) ? null : _start,
                   child: Text(l.authRetry),
                 ),
                 const Spacer(),

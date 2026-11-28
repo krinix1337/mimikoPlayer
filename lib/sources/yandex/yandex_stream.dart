@@ -26,7 +26,11 @@ class YandexStream {
     // Классический download-info отдаёт только mp3/aac: FLAC есть лишь у
     // нового get-file-info. Без него «Без потерь» ничего не меняло.
     if (preferred == Quality.lossless) {
-      final lossless = await _resolveFileInfo(trackId, source: source);
+      final (lossless, authFailure) = await _resolveFileInfo(
+        trackId,
+        source: source,
+      );
+      if (authFailure != null) return StreamFailed(authFailure);
       if (lossless != null) return lossless;
     }
 
@@ -66,7 +70,14 @@ class YandexStream {
     final path = fields['path'];
     final ts = fields['ts'];
     final s = fields['s'];
-    if (host == null || path == null || ts == null || s == null) {
+    if (host == null ||
+        host.isEmpty ||
+        path == null ||
+        path.isEmpty ||
+        ts == null ||
+        ts.isEmpty ||
+        s == null ||
+        s.isEmpty) {
       return StreamFailed(
         SourceFailure(
           source: source,
@@ -76,9 +87,12 @@ class YandexStream {
       );
     }
 
+    final normalizedPath = path.startsWith('/') ? path : '/$path';
     return StreamReady(
       target: StreamUrl(
-        url: Uri.parse('https://$host/get-mp3/${_sign(path, s)}/$ts$path'),
+        url: Uri.parse(
+          'https://$host/get-mp3/${_sign(normalizedPath, s)}/$ts$normalizedPath',
+        ),
         // Адрес подписан под конкретный ts; реальный TTL ещё не замерен
         // (docs/API_PROBE.md, пункт 1), поэтому берём консервативную оценку.
         expiresAt: DateTime.now().add(defaultStreamTtl),
@@ -93,8 +107,9 @@ class YandexStream {
   /// `get-file-info` с quality=lossless: подпись — HMAC-SHA256 от склейки
   /// параметров (кодеки без запятых), base64 без последнего символа.
   /// Транспорт raw — файл без шифрования, его играет обычный плеер.
-  /// null — FLAC нет или запрос не прошёл: тогда берём обычный путь.
-  Future<StreamResult?> _resolveFileInfo(
+  /// (null, null) — FLAC нет или запрос не прошёл: берём обычный путь;
+  /// ненулевой `SourceFailure` останавливает каскад при протухшем токене.
+  Future<(StreamResult?, SourceFailure?)> _resolveFileInfo(
     String trackId, {
     required SourceId source,
   }) async {
@@ -120,37 +135,56 @@ class YandexStream {
         'sign': sign.substring(0, sign.length - 1),
       });
       if (!response.isOk) {
+        final failure = response.failure;
         AppLogger.instance.warn(
-          'get-file-info $id: http=${response.failure?.httpStatus} '
-          '${response.failure?.message}',
+          'get-file-info $id: http=${failure?.httpStatus} '
+          '${failure?.message}',
         );
+        if (failure?.reason == SourceFailReason.authExpired) {
+          return (null, failure);
+        }
+        if (failure?.reason == SourceFailReason.geoBlocked ||
+            failure?.reason == SourceFailReason.remoteThrottled ||
+            failure?.reason == SourceFailReason.network) {
+          break;
+        }
         continue;
       }
       final info = response.asMap?['downloadInfo'];
       if (info is! Map) {
         AppLogger.instance.warn('get-file-info $id: нет downloadInfo');
-        return null;
+        return (null, null);
       }
       final codec = info['codec']?.toString().toLowerCase() ?? '';
-      final url =
-          info['url']?.toString() ??
-          (info['urls'] is List && (info['urls'] as List).isNotEmpty
-              ? (info['urls'] as List).first.toString()
-              : null);
+      final rawUrl = info['url']?.toString();
+      final rawUrls = info['urls'];
+      final fallbackUrl = rawUrls is List
+          ? rawUrls
+              .where((item) => item != null && '$item'.isNotEmpty)
+              .map((item) => '$item')
+              .firstOrNull
+          : null;
+      final url = (rawUrl != null && rawUrl.isNotEmpty) ? rawUrl : fallbackUrl;
+      final parsedUrl = url == null ? null : Uri.tryParse(url);
       AppLogger.instance.info('get-file-info $id: $codec ${info['bitrate']}');
-      if (url == null || !codec.startsWith('flac')) return null;
-      return StreamReady(
-        target: StreamUrl(
-          url: Uri.parse(url),
-          expiresAt: DateTime.now().add(defaultStreamTtl),
+      if (parsedUrl == null || !parsedUrl.hasScheme || !codec.startsWith('flac')) {
+        return (null, null);
+      }
+      return (
+        StreamReady(
+          target: StreamUrl(
+            url: parsedUrl,
+            expiresAt: DateTime.now().add(defaultStreamTtl),
+          ),
+          source: source,
+          quality: Quality.lossless,
+          codec: codec,
+          bitrateKbps: (info['bitrate'] as num?)?.toInt(),
         ),
-        source: source,
-        quality: Quality.lossless,
-        codec: codec,
-        bitrateKbps: (info['bitrate'] as num?)?.toInt(),
+        null,
       );
     }
-    return null;
+    return (null, null);
   }
 
   /// Ключи подписи из открытых клиентов; первый, что принят сервером, и
@@ -160,11 +194,12 @@ class YandexStream {
     'kzqU4XhfCaY6B6JTHODeq5',
   ];
 
-  String _sign(String path, String s) => md5
-      .convert(
-        utf8.encode('${AppConfig.yandexGetMp3Salt}${path.substring(1)}$s'),
-      )
-      .toString();
+  String _sign(String path, String s) {
+    final trimmedPath = path.startsWith('/') ? path.substring(1) : path;
+    return md5
+        .convert(utf8.encode('${AppConfig.yandexGetMp3Salt}$trimmedPath$s'))
+        .toString();
+  }
 
   static Map<String, dynamic>? pickVariant(
     List<Map<String, dynamic>> variants,
@@ -172,12 +207,32 @@ class YandexStream {
   ) {
     final usable = [
       for (final variant in variants)
-        if (variant['downloadInfoUrl'] != null) variant,
+        if (variant['downloadInfoUrl'] != null &&
+            '${variant['downloadInfoUrl']}'.isNotEmpty)
+          variant,
     ];
     if (usable.isEmpty) return null;
 
     int bitrate(Map<String, dynamic> variant) =>
         (variant['bitrateInKbps'] as num?)?.toInt() ?? 0;
+
+    int codecRank(Map<String, dynamic> variant) {
+      final codec = '${variant['codec'] ?? ''}'.toLowerCase();
+      if (codec == 'flac') return 3;
+      if (codec == 'mp3') return 2;
+      if (codec.startsWith('aac')) return 1;
+      return 0;
+    }
+
+    int compareDesc(Map<String, dynamic> a, Map<String, dynamic> b) {
+      final byBitrate = bitrate(b).compareTo(bitrate(a));
+      return byBitrate != 0 ? byBitrate : codecRank(b).compareTo(codecRank(a));
+    }
+
+    int compareAsc(Map<String, dynamic> a, Map<String, dynamic> b) {
+      final byBitrate = bitrate(a).compareTo(bitrate(b));
+      return byBitrate != 0 ? byBitrate : codecRank(b).compareTo(codecRank(a));
+    }
 
     if (preferred == Quality.lossless) {
       final flac = [
@@ -185,13 +240,13 @@ class YandexStream {
           if ('${variant['codec']}'.toLowerCase() == 'flac') variant,
       ];
       if (flac.isNotEmpty) {
-        flac.sort((a, b) => bitrate(b).compareTo(bitrate(a)));
+        flac.sort(compareDesc);
         return flac.first;
       }
     }
 
     if (preferred == Quality.auto) {
-      usable.sort((a, b) => bitrate(b).compareTo(bitrate(a)));
+      usable.sort(compareDesc);
       return usable.first;
     }
 
@@ -203,14 +258,14 @@ class YandexStream {
     };
     final below = [
       for (final variant in usable)
-        if (bitrate(variant) <= target) variant,
-    ]..sort((a, b) => bitrate(b).compareTo(bitrate(a)));
+        if (bitrate(variant) > 0 && bitrate(variant) <= target) variant,
+    ]..sort(compareDesc);
     if (below.isNotEmpty) return below.first;
 
     final above = [
       for (final variant in usable)
         if (bitrate(variant) > target) variant,
-    ]..sort((a, b) => bitrate(a).compareTo(bitrate(b)));
+    ]..sort(compareAsc);
     return above.isEmpty ? usable.first : above.first;
   }
 
@@ -228,7 +283,10 @@ class YandexStream {
   static Map<String, String> _parseFields(String body) {
     final result = <String, String>{};
     for (final match in RegExp(r'<(\w+)>([^<]*)</\1>').allMatches(body)) {
-      result[match.group(1)!] = match.group(2)!;
+      final value = match.group(2)!.trim();
+      if (value.isNotEmpty) {
+        result[match.group(1)!] = value;
+      }
     }
     return result;
   }

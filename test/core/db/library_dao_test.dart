@@ -318,4 +318,62 @@ void main() {
     final rows = await dao.playlistRows('pl_test');
     expect([for (final row in rows) row.localTrackId], [first, second]);
   });
+
+  test('BUG-20: _coverOverrides не путает _ в LIKE с произвольным символом', () async {
+    await db.settingsDao.setValue('playlistXcover:pl_1', 'https://bad.test/a.jpg');
+    await dao.ensurePlaylistShell(
+      id: 'pl_1',
+      source: SourceId.local,
+      remotePlaylistId: 'list:1',
+      title: 'Test',
+    );
+    await dao.setPlaylistCover('pl_1', 'https://good.test/b.jpg');
+    final over = await dao.playlistById('pl_1');
+    expect(over?.coverUrl, 'https://good.test/b.jpg');
+
+    await dao.setPlaylistCover('pl_1', null);
+    final none = await dao.playlistsOverview();
+    expect(none.single.coverUrl, isNull);
+  });
+
+  test('playlistsOverview берёт обложку со следующего трека и из localCovers', () async {
+    final noCover = await db.tracksDao.ingest(
+      const SourceTrack(
+        ref: RemoteTrackRef(SourceId.local, '/music/a.mp3'),
+        title: 'Без обложки',
+        artists: ['A'],
+        duration: Duration(minutes: 2),
+      ),
+    );
+    final withOfflineCover = await db.tracksDao.ingest(
+      const SourceTrack(
+        ref: RemoteTrackRef(SourceId.yandex, '55'),
+        title: 'С локальной обложкой',
+        artists: ['B'],
+        duration: Duration(minutes: 3),
+      ),
+    );
+    await db.streamsDao.markDownloaded(
+      localTrackId: withOfflineCover.localTrackId,
+      source: SourceId.yandex,
+      filePath: '/downloads/55.mp3',
+      quality: Quality.high,
+      sizeBytes: 1024,
+      codec: 'mp3',
+    );
+    await db.streamsDao.setCoverPath(withOfflineCover.localTrackId, '/covers/55.jpg');
+
+    final plId = await dao.createLocalPlaylist('Локальный');
+    await dao.appendPlaylistTracks(plId, [
+      (localTrackId: noCover.localTrackId, sourceId: 'local', remoteId: 'a'),
+      (
+        localTrackId: withOfflineCover.localTrackId,
+        sourceId: 'yandex',
+        remoteId: '55',
+      ),
+    ]);
+
+    final overviews = await dao.playlistsOverview();
+    expect(overviews.singleWhere((p) => p.id == plId).coverUrl, '/covers/55.jpg');
+  });
 }

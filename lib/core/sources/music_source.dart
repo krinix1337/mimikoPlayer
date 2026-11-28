@@ -39,8 +39,9 @@ abstract interface class MusicSource {
   Future<void> reportPlaybackEvent(
     SourceTrack track,
     PlaybackEventType type,
-    Duration played,
-  );
+    Duration played, {
+    String? station,
+  });
 
   Future<void> dispose();
 }

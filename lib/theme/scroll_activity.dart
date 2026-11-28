@@ -84,8 +84,10 @@ class _ScrollActivityTrackerState extends State<ScrollActivityTracker> {
   @override
   void dispose() {
     _idle?.cancel();
-    _scrolling = false;
-    _sync();
+    if (_scrolling) {
+      _scrolling = false;
+      Future<void>.microtask(_sync);
+    }
     super.dispose();
   }
 

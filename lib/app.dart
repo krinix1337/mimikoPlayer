@@ -38,11 +38,7 @@ class _MimikoAppState extends ConsumerState<MimikoApp>
     // Ссылка, которой поделились: холодный старт забираем один раз, горячий
     // приходит колбэком из уже открытой активности.
     MimikoPlatform.onSharedLink(_openSharedLink);
-    unawaited(
-      MimikoPlatform.takeInitialSharedLink().then((text) {
-        if (text != null) _openSharedLink(text);
-      }),
-    );
+    unawaited(_checkPendingSharedLink());
     // Окно ещё не создано во время main(), поэтому частоту просим после
     // первого кадра. Выбор из настроек убран: всегда просим максимум, а
     // HyperOS на бюджетных устройствах всё равно вправе оставить 60.
@@ -51,6 +47,7 @@ class _MimikoAppState extends ConsumerState<MimikoApp>
       // Коллекцию догоняем через паузу: сразу после кадра сеть и запись в
       // базу конкурируют с анимацией входа и дают просадку.
       Future<void>.delayed(const Duration(seconds: 3), () async {
+        if (!mounted) return;
         // Обложки для коллекции кладём в дисковый кэш заранее: при открытии
         // вкладки не должно быть серых квадратов и второй прогрузки.
         unawaited(
@@ -73,9 +70,16 @@ class _MimikoAppState extends ConsumerState<MimikoApp>
         unawaited(reimportPlaylistsOnce(ref));
         final downloads = ref.read(downloadControllerProvider.notifier);
         await downloads.recoverQueue();
+        if (!mounted) return;
         await downloads.kickAutoDownloads();
       });
     });
+  }
+
+  Future<void> _checkPendingSharedLink() async {
+    final text = await MimikoPlatform.takeInitialSharedLink();
+    if (!mounted || text == null) return;
+    _openSharedLink(text);
   }
 
   Future<void> _afterSignIn() async {
@@ -98,6 +102,7 @@ class _MimikoAppState extends ConsumerState<MimikoApp>
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
+      unawaited(_checkPendingSharedLink());
       unawaited(ref.read(playlistSyncProvider.notifier).refresh());
       unawaited(_retrySignIn());
     }
@@ -128,10 +133,12 @@ class _MimikoAppState extends ConsumerState<MimikoApp>
     final link = YandexPlaylistLink.tryParse(text);
     if (link == null) return;
     final location = Routes.playlist('yandex:${link.remotePlaylistId}');
-    // На холодном старте роутер ещё не смонтирован в дерево.
+    // На холодном старте или при поднятии окна поверх живого AudioService
+    // движок может не иметь запланированного кадра — будим планировщик.
     WidgetsBinding.instance.addPostFrameCallback((_) {
       appRouterProvider.push(location);
     });
+    WidgetsBinding.instance.scheduleFrame();
   }
 
   @override
@@ -309,12 +316,11 @@ class _AppRevealState extends State<_AppReveal>
       builder: (context, child) {
         final t = _curve.value;
         if (t >= 1) return child!;
-        return Opacity(
-          opacity: (t * 1.6).clamp(0.0, 1.0),
-          child: Transform.translate(
-            offset: Offset(0, 28 * (1 - t)),
-            child: Transform.scale(scale: 0.94 + 0.06 * t, child: child),
-          ),
+        // Не оборачиваем BackdropGroup в Opacity (< 1 выделяет полноэкранный
+        // saveLayer поверх блюра; плавный выход уже даёт _LaunchSplash сверху).
+        return Transform.translate(
+          offset: Offset(0, 28 * (1 - t)),
+          child: Transform.scale(scale: 0.94 + 0.06 * t, child: child),
         );
       },
     );

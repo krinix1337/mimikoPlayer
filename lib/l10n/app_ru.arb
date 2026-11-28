@@ -597,6 +597,7 @@
   "aboutSourcesNote": "Яндекс Музыка — каталог, поток и волна; SoundCloud — поиск и поток; локальные файлы из папки Music. Тексты: LRCLIB, Musixmatch, NetEase, официальный текст Яндекса и lyrics.ovh.",
   "settingsAiFilter": "ИИ-фильтр",
   "accountConnected": "Подключено",
+  "accountSignIn": "Войти",
   "accountSignOut": "Выйти",
   "accountServices": "Сервисы",
   "accountSoundCloudNote": "Поиск и поток без входа",
@@ -851,5 +852,8 @@
   "@playerSleepLeft": {"placeholders": {"count": {"type": "int"}}},
   "downloadRemoveQuestion": "Удалить скачанный файл этого трека? Слушать его можно будет только с сетью.",
   "settingsResetQuestion": "Вернуть все настройки к значениям по умолчанию? Значок приложения останется прежним.",
-  "settingsStorageSubtitle": "Кэш, загрузки и база"
+  "settingsStorageSubtitle": "Кэш, загрузки и база",
+  "trackListCopy": "Скопировать список треков",
+  "trackListCopied": "Скопировано треков: {count}",
+  "@trackListCopied": {"placeholders": {"count": {"type": "int"}}}
 }

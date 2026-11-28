@@ -1143,6 +1143,7 @@ class _StoragePage extends ConsumerWidget {
               note: l.downloadsAutoLikesNote,
               onChanged: (value) async {
                 await controller.setAutoDownloadLikes(value);
+                if (!context.mounted) return;
                 final downloads = ref.read(downloadControllerProvider.notifier);
                 if (value) {
                   unawaited(downloads.kickAutoDownloads());
@@ -1159,6 +1160,7 @@ class _StoragePage extends ConsumerWidget {
                 trailing: const Icon(Icons.chevron_right_rounded),
                 onTap: () async {
                   await controller.setAutoDownloadAllApproved(true);
+                  if (!context.mounted) return;
                   unawaited(
                     ref
                         .read(downloadControllerProvider.notifier)
@@ -1170,7 +1172,13 @@ class _StoragePage extends ConsumerWidget {
               label: l.downloadsWifiOnly,
               value: prefs.autoDownloadWifiOnly,
               note: l.downloadsWifiOnlyNote,
-              onChanged: controller.setAutoDownloadWifiOnly,
+              onChanged: (value) async {
+                await controller.setAutoDownloadWifiOnly(value);
+                if (!context.mounted) return;
+                await ref
+                    .read(downloadControllerProvider.notifier)
+                    .rescheduleAutoDownloads();
+              },
             ),
             DiscreteSliderRow<int>(
               label: l.downloadsLimit,
@@ -1309,12 +1317,12 @@ class _ImportPage extends StatelessWidget {
             ),
             ListTile(
               leading: const Icon(Icons.music_note_rounded),
-              title: const Text('Яндекс Музыка'),
+              title: Text(l.sourceYandex),
               subtitle: Text(l.importOtherYandex),
             ),
             ListTile(
               leading: const Icon(Icons.cloud_rounded),
-              title: const Text('SoundCloud'),
+              title: Text(l.waveModeSoundCloud),
               subtitle: Text(l.importOtherSoundCloud),
             ),
           ],
@@ -1346,7 +1354,7 @@ class _AccountPage extends ConsumerWidget {
       children: [
         _ProfileHero(
           leading: _YandexAvatar(url: account?.avatarUrl),
-          title: account?.login ?? 'Яндекс Музыка',
+          title: account?.login ?? l.sourceYandex,
           subtitle: account == null
               ? l.authNotSignedIn
               : (account.hasPlus ? l.accountPlus : l.accountFree),
@@ -1356,20 +1364,21 @@ class _AccountPage extends ConsumerWidget {
               ? OutlinedButton.icon(
                   onPressed: () async {
                     await services.yandexAuth?.logout();
+                    if (!context.mounted) return;
                     ref.invalidate(collectionProvider);
-                    if (context.mounted) {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        SnackBar(content: Text(l.settingsSignedOut)),
-                      );
-                    }
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(content: Text(l.settingsSignedOut)),
+                    );
                   },
+                  style: _heroButtonStyle(context),
                   icon: const Icon(Icons.logout_rounded, size: 18),
                   label: Text(l.accountSignOut),
                 )
-              : FilledButton.icon(
+              : FilledButton.tonalIcon(
                   onPressed: () => showYandexLogin(context, ref),
+                  style: _heroButtonStyle(context),
                   icon: const Icon(Icons.login_rounded, size: 18),
-                  label: Text(l.waveSignIn),
+                  label: Text(l.accountSignIn),
                 ),
           stats: [
             (label: l.collectionLiked, value: '${liked?.length ?? 0}'),
@@ -1382,7 +1391,7 @@ class _AccountPage extends ConsumerWidget {
           children: [
             ListTile(
               leading: const Icon(Icons.music_note_rounded),
-              title: const Text('Яндекс Музыка'),
+              title: Text(l.sourceYandex),
               subtitle: Text(ready ? l.accountConnected : l.authNotSignedIn),
               trailing: Icon(
                 ready
@@ -1395,7 +1404,7 @@ class _AccountPage extends ConsumerWidget {
             ),
             ListTile(
               leading: const Icon(Icons.cloud_rounded),
-              title: const Text('SoundCloud'),
+              title: Text(l.waveModeSoundCloud),
               subtitle: Text(l.accountSoundCloudNote),
               trailing: Icon(
                 Icons.check_circle_rounded,
@@ -1458,6 +1467,17 @@ class _YandexAvatar extends StatelessWidget {
     );
   }
 }
+
+/// Компактный стиль M3-кнопки (40 dp) для карточек-шапок в настройках:
+/// тема задаёт крупный размер 52 dp, и рядом с заголовком кнопка перетягивает ряд.
+ButtonStyle _heroButtonStyle(BuildContext context) => ButtonStyle(
+  minimumSize: const WidgetStatePropertyAll(Size(0, 40)),
+  padding: const WidgetStatePropertyAll(EdgeInsets.symmetric(horizontal: 16)),
+  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+  textStyle: WidgetStatePropertyAll(
+    Theme.of(context).textTheme.labelLarge?.copyWith(fontWeight: FontWeight.w600),
+  ),
+);
 
 /// Общая верхняя карточка «Аккаунт» и «О приложении»: та же пластика,
 /// что у раздела обновлений, но с показателями и действием.
@@ -1691,7 +1711,7 @@ class _AboutPageState extends ConsumerState<_AboutPage> {
           children: [
             ListTile(
               leading: const Icon(Icons.music_note_rounded),
-              title: const Text('Яндекс Музыка'),
+              title: Text(l.sourceYandex),
               subtitle: Text(l.aboutYandexNote),
               // Как у соседних источников: без галочки казалось, что
               // Яндекс не подключён.
@@ -1699,7 +1719,7 @@ class _AboutPageState extends ConsumerState<_AboutPage> {
             ),
             ListTile(
               leading: const Icon(Icons.cloud_rounded),
-              title: const Text('SoundCloud'),
+              title: Text(l.waveModeSoundCloud),
               subtitle: Text(l.accountSoundCloudNote),
               trailing: check,
             ),
@@ -2286,13 +2306,7 @@ class _UpdatesHero extends StatelessWidget {
                     // крупными, и рядом с названием эта казалась огромной.
                     FilledButton.tonalIcon(
                       onPressed: onCheck,
-                      style: FilledButton.styleFrom(
-                        minimumSize: const Size(0, 40),
-                        padding: const EdgeInsets.symmetric(horizontal: 16),
-                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                        textStyle: Theme.of(context).textTheme.labelLarge
-                            ?.copyWith(fontWeight: FontWeight.w600),
-                      ),
+                      style: _heroButtonStyle(context),
                       icon: checking
                           ? const SizedBox(
                               width: 16,

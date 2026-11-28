@@ -1,4 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:phoneyandex/core/sources/source_dto.dart';
 import 'package:phoneyandex/core/sources/source_errors.dart';
 import 'package:phoneyandex/core/sources/source_id.dart';
 import 'package:phoneyandex/core/sources/stream_target.dart';
@@ -217,5 +218,105 @@ void main() {
         SourceFailReason.unavailable,
       );
     });
+
+    test(
+      'BUG-18: SNIP/snipped недоступны, publisher.artist сохраняет дефисы в названии, opus маркируется как opus',
+      () {
+        final snip = SoundCloudDto.track({
+          'id': 10,
+          'title': 'Preview Only',
+          'duration': 30000,
+          'streamable': true,
+          'policy': 'SNIP',
+          'snipped': true,
+        });
+        expect(snip?.available, isFalse);
+
+        final dashed = SoundCloudDto.track({
+          'id': 11,
+          'title': 'Midnight - Radio Edit',
+          'duration': 180000,
+          'streamable': true,
+          'policy': 'ALLOW',
+          'publisher_metadata': {'artist': 'The Midnight'},
+        });
+        expect(dashed?.title, 'Midnight - Radio Edit');
+        expect(dashed?.artists, ['The Midnight']);
+
+        final opusOnly = {
+          'id': 12,
+          'title': 'Opus Track',
+          'duration': 180000,
+          'streamable': true,
+          'policy': 'ALLOW',
+          'media': {
+            'transcodings': [
+              {
+                'url': 'https://api-v2.soundcloud.com/media/opus',
+                'preset': 'opus_0_0',
+                'format': {
+                  'protocol': 'hls',
+                  'mime_type': 'audio/ogg; codecs="opus"',
+                },
+              },
+            ],
+          },
+        };
+        final pickedOpus = SoundCloudDto.pickTranscoding(opusOnly);
+        expect(SoundCloudDto.codecOf(pickedOpus), 'opus');
+      },
+    );
+
+    test(
+      'BUG-18: resolveStream выставляет фактическое quality и getTracksByIds режет пачки по 50',
+      () async {
+        final batches = <int>[];
+        final fake = _BatchApi(
+          trackJson: _trackJson(),
+          mediaUrl: 'https://cf-media.sndcdn.com/file.mp3',
+          onTracksBatch: batches.add,
+        );
+        final source = SoundCloudSource(api: fake);
+        final res = await source.resolveStream(
+          SoundCloudDto.track(_trackJson())!,
+          preferred: Quality.lossless,
+        );
+        expect((res as StreamReady).quality, Quality.normal);
+
+        final refs = [
+          for (var i = 0; i < 65; i++)
+            RemoteTrackRef(SourceId.soundcloud, '$i'),
+        ];
+        final list = await source.getTracksByIds(refs);
+        expect(batches, [50, 15]);
+        expect(list, hasLength(65));
+      },
+    );
   });
+}
+
+class _BatchApi extends _FakeApi {
+  _BatchApi({
+    required super.trackJson,
+    required super.mediaUrl,
+    required this.onTracksBatch,
+  });
+
+  final void Function(int count) onTracksBatch;
+
+  @override
+  Future<SoundCloudReply> tracks(List<String> ids, {bool retry = true}) async {
+    onTracksBatch(ids.length);
+    return SoundCloudReply.ok([
+      for (final id in ids)
+        {
+          'kind': 'track',
+          'id': int.tryParse(id) ?? id,
+          'title': 'Track $id',
+          'duration': 10000,
+          'streamable': true,
+          'policy': 'ALLOW',
+        },
+    ]);
+  }
 }

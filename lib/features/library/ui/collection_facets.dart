@@ -4,7 +4,9 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../app_providers.dart';
 import '../../../core/db/daos/library_dao.dart';
 import '../../../core/sources/source_id.dart';
+import '../../../l10n/app_localizations.dart';
 import '../../../widgets/select_pill.dart';
+import '../../../widgets/source_label.dart';
 
 /// Жанры и источники треков раздела коллекции — для фильтра, как в
 /// «Мне нравится» Яндекс Музыки на ПК.
@@ -117,6 +119,7 @@ class FacetBar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final l = AppLocalizations.of(context);
     final russian = Localizations.localeOf(context).languageCode == 'ru';
     final bySource = <SourceId, int>{};
     final byGenre = <String, int>{};
@@ -135,7 +138,7 @@ class FacetBar extends StatelessWidget {
 
     final pills = <Widget>[
       SelectPill(
-        label: russian ? 'Всё' : 'All',
+        label: l.statsAll,
         selected: selected == null,
         onTap: () => onSelect(null),
       ),
@@ -144,7 +147,7 @@ class FacetBar extends StatelessWidget {
         for (final source in [SourceId.yandex, SourceId.soundcloud])
           if (bySource[source] != null)
             SelectPill(
-              label: source == SourceId.yandex ? 'Яндекс Музыка' : 'SoundCloud',
+              label: sourceLabel(l, source),
               icon: source == SourceId.yandex
                   ? Icons.music_note_rounded
                   : Icons.cloud_rounded,

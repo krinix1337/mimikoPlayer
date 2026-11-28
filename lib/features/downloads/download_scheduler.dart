@@ -6,6 +6,10 @@ const String autoDownloadTaskName = 'mimiko_auto_download';
 const String autoDownloadNow = 'mimiko_auto_download_now';
 const String autoDownloadPeriodic = 'mimiko_auto_download_periodic';
 
+/// Имя порта в [IsolateNameServer], по которому UI видит живой фоновый изолят
+/// WorkManager и не сбрасывает его активные `downloading`-задачи.
+const String autoWorkerPortName = 'mimiko.download.worker.active';
+
 /// Один воркер обрабатывает очередь не дольше нескольких минут; периодическая
 /// задача продолжает её после возврата приложения в фон.
 Future<void> scheduleAutoDownload({required bool wifiOnly}) async {
@@ -27,7 +31,9 @@ Future<void> scheduleAutoDownload({required bool wifiOnly}) async {
       autoDownloadPeriodic,
       autoDownloadTaskName,
       frequency: const Duration(minutes: 15),
-      existingWorkPolicy: ExistingPeriodicWorkPolicy.keep,
+      // Обновляем существующую периодическую задачу, чтобы смена wifiOnly
+      // обновляла ограничения WorkManager сразу.
+      existingWorkPolicy: ExistingPeriodicWorkPolicy.update,
       constraints: constraints,
       backoffPolicy: BackoffPolicy.exponential,
       backoffPolicyDelay: const Duration(minutes: 1),

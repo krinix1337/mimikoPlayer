@@ -1,3 +1,4 @@
+import 'dart:isolate';
 import 'dart:ui';
 
 import 'package:flutter/widgets.dart';
@@ -17,6 +18,9 @@ import 'download_service.dart';
 void downloadCallbackDispatcher() {
   Workmanager().executeTask((task, inputData) async {
     if (task != autoDownloadTaskName) return true;
+    final port = ReceivePort();
+    IsolateNameServer.removePortNameMapping(autoWorkerPortName);
+    IsolateNameServer.registerPortWithName(port.sendPort, autoWorkerPortName);
     try {
       WidgetsFlutterBinding.ensureInitialized();
       DartPluginRegistrant.ensureInitialized();
@@ -45,6 +49,9 @@ void downloadCallbackDispatcher() {
     } on Object catch (error) {
       AppLogger.instance.warn('фоновая загрузка упала: $error');
       return false;
+    } finally {
+      IsolateNameServer.removePortNameMapping(autoWorkerPortName);
+      port.close();
     }
   });
 }

@@ -95,25 +95,29 @@ class YandexStation {
   }
 
   /// Ротор отдаёт по пять треков за запрос. Чтобы очередь не выглядела как
-  /// «пять песен и всё», сразу забираем несколько пачек параллельно и
-  /// склеиваем без дублей. Дальше плеер докачивает буфер заранее.
+  /// «пять песен и всё», забираем пачки последовательно, двигая `queue`
+  /// по последнему полученному треку, чтобы не получать одни и те же треки.
   Future<List<SourceTrack>> waveMany({
     String station = defaultStation,
-    int batches = 4,
-    int target = 20,
+    int batches = 5,
+    int target = 24,
     String? queue,
   }) async {
-    final parts = await Future.wait([
-      for (var i = 0; i < batches; i++) wave(station: station, queue: queue),
-    ]);
     final seen = <String>{};
     final tracks = <SourceTrack>[];
-    for (final batch in parts) {
+    var cursor = queue;
+    for (var i = 0; i < batches && tracks.length < target; i++) {
+      final batch = await wave(station: station, queue: cursor);
+      if (batch.isEmpty) break;
+      var added = 0;
       for (final track in batch) {
         if (!seen.add(track.ref.remoteId)) continue;
         tracks.add(track);
+        added++;
         if (tracks.length >= target) return tracks;
       }
+      if (added == 0) break;
+      cursor = batch.last.ref.remoteId;
     }
     return tracks;
   }

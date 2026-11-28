@@ -58,7 +58,12 @@ class TrackTile extends ConsumerWidget {
     final aiReady = ref.watch(aiBadgeReadyProvider).hasValue;
     final isAi =
         aiReady &&
-        AiFilter.instance.isAiRow(row.title, row.artist, row.artistRemoteIds);
+        AiFilter.instance.isAiRow(
+          row.title,
+          row.artist,
+          row.artistRemoteIds,
+          allArtists: row.artists,
+        );
     final hasBadges = row.explicitFlag || isAi || uncensored;
     // Повтор трека в плейлисте даёт два одинаковых Hero-тега и падение при
     // переходе. Анимацию оставляем первой копии, остальным — обычную обложку.

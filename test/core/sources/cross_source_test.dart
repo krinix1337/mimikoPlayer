@@ -108,4 +108,27 @@ void main() {
       expect(worthCrossSource(failure(reason)), isFalse, reason: reason.name);
     }
   });
+
+  test(
+    'BUG-17: разные песни того же артиста с близкой длительностью не склеиваются',
+    () {
+      final match = pickCrossSourceMatch(
+        [
+          track('Completely Different Song', ['Joji'], 200),
+        ],
+        title: 'Gimme Love',
+        artists: ['Joji'],
+        duration: const Duration(seconds: 201),
+      );
+      expect(match, isNull);
+    },
+  );
+
+  test(
+    'BUG-17: normalizeMatchText сохраняет диакритику и не-RU/EN алфавиты',
+    () {
+      expect(normalizeMatchText('Björk — Café'), 'björk café');
+      expect(normalizeMatchText('夜に駆ける YOASOBI'), '夜に駆ける yoasobi');
+    },
+  );
 }

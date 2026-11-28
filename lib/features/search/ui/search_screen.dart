@@ -18,6 +18,7 @@ import '../../../widgets/track_cover.dart';
 import '../../../widgets/track_tile.dart';
 import '../../../widgets/two_line_title.dart';
 import '../../../widgets/expressive_loader.dart';
+import '../../../widgets/source_label.dart';
 
 /// Поиск сразу по всем готовым источникам: локальные файлы и, после входа,
 /// Я.Музыка. Пустой результат — это пустой результат, а не заглушка.
@@ -226,7 +227,10 @@ class _SearchResults extends StatelessWidget {
         if (albums.isNotEmpty) ...[
           _SectionTitle(title: l.searchAlbums),
           SizedBox(
-            height: 188,
+            // При масштабе шрифта 1.0x даёт 192 px (вместо 188 px с клиппингом),
+            // а при системном увеличении шрифта растёт вместе с TwoLineTitle.
+            height: (134 + MediaQuery.textScalerOf(context).scale(58))
+                .ceilToDouble(),
             child: ListView.separated(
               scrollDirection: Axis.horizontal,
               padding: const EdgeInsets.symmetric(horizontal: 16),
@@ -297,6 +301,7 @@ class _HitTile extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final l = AppLocalizations.of(context);
     final theme = Theme.of(context);
     final track = hit.track;
     final aiReady = ref.watch(aiBadgeReadyProvider).hasValue;
@@ -318,14 +323,21 @@ class _HitTile extends ConsumerWidget {
           ),
           if (track.explicitFlag || isAi) ...[
             const SizedBox(width: 6),
-            TrackBadges(explicit: track.explicitFlag, ai: isAi),
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 132),
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                alignment: Alignment.centerLeft,
+                child: TrackBadges(explicit: track.explicitFlag, ai: isAi),
+              ),
+            ),
           ],
         ],
       ),
       subtitle: Text(
         track.artists.isEmpty
-            ? track.ref.source.wire
-            : '${track.artists.join(', ')} · ${track.ref.source.wire}',
+            ? sourceLabel(l, track.ref.source)
+            : '${track.artists.join(', ')} · ${sourceLabel(l, track.ref.source)}',
         maxLines: 1,
         overflow: TextOverflow.ellipsis,
       ),

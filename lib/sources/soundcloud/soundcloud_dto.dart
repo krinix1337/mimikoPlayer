@@ -40,13 +40,16 @@ final class SoundCloudDto {
     final streamable = json['streamable'] != false;
     final policy = (json['policy'] as String? ?? '').toUpperCase();
     final access = (json['access'] as String? ?? '').toLowerCase();
+    final snipped = json['snipped'] == true;
     // Список транскодингов есть в поиске и рекомендациях: если в нём только
-    // зашифрованный HLS, трек не сыграет — плеер пропускал такие уже в волне.
+    // зашифрованный HLS или 30-сек сниппет (`SNIP`/`snipped`), трек не сыграет.
     final media = json['media'];
     final hasMedia = media is Map && media['transcodings'] is List;
     final playable =
         streamable &&
+        !snipped &&
         policy != 'BLOCK' &&
+        policy != 'SNIP' &&
         access != 'blocked' &&
         access != 'preview' &&
         (!hasMedia || pickTranscoding(json) != null);
@@ -60,7 +63,9 @@ final class SoundCloudDto {
         ? (user['username'] as String? ?? '').trim()
         : '';
 
-    final split = _splitTitle(rawTitle);
+    final ({String title, List<String> artists}) split = publisherArtist.isNotEmpty
+        ? (title: rawTitle, artists: const [])
+        : _splitTitle(rawTitle);
     final artists = <String>[
       if (publisherArtist.isNotEmpty) publisherArtist,
       if (publisherArtist.isEmpty) ...split.artists,
@@ -159,9 +164,9 @@ final class SoundCloudDto {
     // обычным HTTP, поэтому годится и для офлайна.
     if (progressive.isNotEmpty) return progressive.first;
 
-    const order = ['aac_160k', 'mp3_1_0', 'aac_96k', 'abr_sq'];
+    const order = ['aac_160k', 'mp3_1_0', 'aac_96k', 'opus_0_0', 'abr_sq'];
     if (preferred == Quality.low) {
-      const lowOrder = ['aac_96k', 'mp3_1_0', 'aac_160k', 'abr_sq'];
+      const lowOrder = ['aac_96k', 'mp3_1_0', 'opus_0_0', 'aac_160k', 'abr_sq'];
       for (final preset in lowOrder) {
         for (final item in hls) {
           if (item['preset'] == preset) return item;
@@ -179,12 +184,14 @@ final class SoundCloudDto {
   static int bitrateOf(Map<String, dynamic>? transcoding) {
     if (transcoding == null) return 0;
     final format = transcoding['format'];
-    final mime = format is Map ? '${format['mime_type']}' : '';
-    if (mime.contains('mpeg')) return 128;
-    return switch (transcoding['preset']) {
+    final mime = format is Map ? '${format['mime_type']}'.toLowerCase() : '';
+    final preset = '${transcoding['preset'] ?? ''}'.toLowerCase();
+    if (mime.contains('mpeg') || preset == 'mp3_1_0') return 128;
+    if (mime.contains('opus') || preset.contains('opus')) return 64;
+    return switch (preset) {
       'aac_160k' => 160,
       'aac_96k' => 96,
-      'mp3_1_0' => 128,
+      'abr_sq' => 64,
       _ => 0,
     };
   }
@@ -192,10 +199,11 @@ final class SoundCloudDto {
   static String codecOf(Map<String, dynamic>? transcoding) {
     if (transcoding == null) return 'mp3';
     final format = transcoding['format'];
-    final mime = format is Map ? '${format['mime_type']}' : '';
-    return mime.contains('mp4') || '${transcoding['preset']}'.startsWith('aac')
-        ? 'aac'
-        : 'mp3';
+    final mime = format is Map ? '${format['mime_type']}'.toLowerCase() : '';
+    final preset = '${transcoding['preset'] ?? ''}'.toLowerCase();
+    if (mime.contains('opus') || preset.contains('opus')) return 'opus';
+    if (mime.contains('mp4') || preset.startsWith('aac')) return 'aac';
+    return 'mp3';
   }
 
   /// Срок жизни подписанного медиа-URL из параметра `expires`.

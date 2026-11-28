@@ -127,8 +127,8 @@ class _CreatePlaylistSheetState extends ConsumerState<_CreatePlaylistSheet> {
       if (_cover != null) {
         await db.libraryDao.setPlaylistCover(id, _cover);
       }
-      ref.invalidate(playlistsProvider);
       if (!mounted) return;
+      ref.invalidate(playlistsProvider);
       Navigator.of(context)
           .pop(PlaylistDraft(id: id, kind: kind, title: title, local: _local));
       messenger.showSnackBar(SnackBar(content: Text(l.playlistCreated(title))));

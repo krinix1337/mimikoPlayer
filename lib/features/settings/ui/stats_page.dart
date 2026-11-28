@@ -127,11 +127,11 @@ class _StatsPageState extends ConsumerState<StatsPage> {
       ),
     );
     if (ok != true || !mounted) return;
+    final messenger = ScaffoldMessenger.of(context);
     await ref.read(appServicesProvider).db.statsDao.clear();
-    _reload();
     if (!mounted) return;
-    ScaffoldMessenger.of(context)
-        .showSnackBar(SnackBar(content: Text(l.statsCleared)));
+    _reload();
+    messenger.showSnackBar(SnackBar(content: Text(l.statsCleared)));
   }
 
   @override

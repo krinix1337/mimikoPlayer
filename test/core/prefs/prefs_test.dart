@@ -136,4 +136,27 @@ void main() {
       CollectionSort.duration,
     );
   });
+
+  test('битые элементы в eq_custom_gains и eq_custom_level не роняют Prefs.fromJson (BUG-24)', () {
+    final restored = Prefs.fromJson({
+      'eq_custom_gains': [
+        3,
+        'oops',
+        null,
+        true,
+        24.5,
+        -25,
+        double.nan,
+        double.infinity,
+        -3.5,
+        1.25,
+      ],
+      'eq_custom_level': double.nan,
+    });
+    expect(
+      restored.eqCustomGains,
+      [3.0, 0.0, 0.0, 0.0, 12.0, -12.0, 0.0, 0.0, -3.5, 1.25],
+    );
+    expect(restored.eqCustomLevel, 0.0);
+  });
 }

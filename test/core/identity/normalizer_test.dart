@@ -64,4 +64,15 @@ void main() {
     expect(mainArtistOf([]), 'unknown');
     expect(mainArtistOf(['  S-Tripper  ']), 's tripper');
   });
+
+  test('BUG-17: _noiseBlock требует границ слов и не режет Remix/Without/Afterlife/Credit', () {
+    expect(normalizeTitle('Song (Club Remix)'), 'song (club remix)');
+    expect(normalizeTitle('Home (Without You)'), 'home (without you)');
+    expect(normalizeTitle('Dawn (Afterlife)'), 'dawn (afterlife)');
+    expect(normalizeTitle('End (Credit)'), 'end (credit)');
+
+    expect(normalizeTitle('Song (Club Mix)'), 'song');
+    expect(normalizeTitle('Song (Live at O2)'), 'song');
+    expect(normalizeTitle('Song (Radio Edit)'), 'song');
+  });
 }

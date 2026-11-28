@@ -1,11 +1,14 @@
 import 'dart:io';
 
-import 'package:drift/drift.dart' hide isNull;
+import 'package:drift/drift.dart' hide isNotNull, isNull;
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 import 'package:phoneyandex/core/db/daos/library_dao.dart';
 import 'package:phoneyandex/core/db/database.dart';
+import 'package:phoneyandex/core/sources/source_id.dart';
+import 'package:phoneyandex/core/sources/stream_resolver.dart';
+import 'package:phoneyandex/core/sources/stream_target.dart';
 
 void main() {
   late AppDatabase db;
@@ -121,5 +124,29 @@ void main() {
 
     final rows = await db.libraryDao.collectionRows(CollectionKind.downloaded);
     expect(rows.single.coverPath, '/tmp/t_1.jpg');
+  });
+
+  test('BUG-16: cached(Quality.auto) находит поток, сохранённый под реальным качеством', () async {
+    await db.streamsDao.put(
+      ResolvedPlayback(
+        localTrackId: 't_1',
+        usedSource: SourceId.yandex,
+        quality: Quality.high,
+        target: StreamUrl(
+          url: Uri.parse('https://example.test/high.mp3'),
+          expiresAt: DateTime.now().add(const Duration(minutes: 10)),
+        ),
+        expiresAt: DateTime.now().add(const Duration(minutes: 10)),
+      ),
+    );
+
+    final cached = await db.streamsDao.cached(
+      't_1',
+      SourceId.yandex,
+      Quality.auto,
+    );
+    expect(cached, isNotNull);
+    expect(cached!.quality, Quality.high);
+    expect(cached.fromCache, isTrue);
   });
 }

@@ -52,6 +52,22 @@ class DownloadsDao {
     String? quality,
     int? priority,
     bool retryExcluded = false,
+  }) => _db.transaction(
+    () => _enqueueInTx(
+      localTrackId,
+      origin: origin,
+      quality: quality,
+      priority: priority,
+      retryExcluded: retryExcluded,
+    ),
+  );
+
+  Future<DownloadEnqueueResult> _enqueueInTx(
+    String localTrackId, {
+    required DownloadOrigin origin,
+    String? quality,
+    int? priority,
+    bool retryExcluded = false,
   }) async {
     final complete =
         await (_db.select(_db.downloadedFiles)
@@ -85,6 +101,7 @@ class DownloadsDao {
     }
 
     final state = stateOf(existing);
+    var resetAttempts = true;
     switch (state) {
       case DownloadTaskState.downloading:
         return DownloadEnqueueResult.alreadyQueued;
@@ -110,10 +127,15 @@ class DownloadsDao {
         break;
       case DownloadTaskState.failed:
         final due =
-            existing.nextAttemptAt != null &&
+            existing.nextAttemptAt == null ||
             !existing.nextAttemptAt!.isAfter(now);
         if (origin == DownloadOrigin.manual || retryExcluded) break;
-        if (origin == DownloadOrigin.auto && due) break;
+        if (origin == DownloadOrigin.auto && due) {
+          // Автоповтор после бэкоффа должен добирать лимит maxDownloadAttempts,
+          // а не сбрасывать счётчик попыток в ноль.
+          resetAttempts = false;
+          break;
+        }
         return DownloadEnqueueResult.alreadyQueued;
       case DownloadTaskState.skipped:
         if (origin != DownloadOrigin.manual && !retryExcluded) {
@@ -129,7 +151,7 @@ class DownloadsDao {
         origin: Value(origin.name),
         priority: Value(resolvedPriority),
         quality: Value(quality),
-        attempts: const Value(0),
+        attempts: Value(resetAttempts ? 0 : existing.attempts),
         receivedBytes: const Value(0),
         totalBytes: const Value(null),
         lastError: const Value(null),
@@ -150,51 +172,55 @@ class DownloadsDao {
     var queued = 0;
     await _db.transaction(() async {
       for (final id in localTrackIds) {
-        final result = await enqueue(id, origin: origin, quality: quality);
+        final result = await _enqueueInTx(id, origin: origin, quality: quality);
         if (result == DownloadEnqueueResult.queued) queued++;
       }
     });
     return queued;
   }
 
-  Future<DownloadTask?> nextTask({DownloadOrigin? origin}) =>
-      (_db.select(_db.downloadTasks)
-            ..where((t) {
-              final queued = t.state.equals(DownloadTaskState.queued.name);
-              return origin == null
-                  ? queued
-                  : queued & t.origin.equals(origin.name);
-            })
-            ..orderBy([
-              (t) => OrderingTerm.asc(t.priority),
-              (t) => OrderingTerm.asc(t.createdAt),
-            ])
-            ..limit(1))
-          .getSingleOrNull();
+  Expression<bool> _claimableFilter($DownloadTasksTable t, DateTime now) =>
+      t.state.equals(DownloadTaskState.queued.name) |
+      (t.state.equals(DownloadTaskState.failed.name) &
+          (t.nextAttemptAt.isNull() | t.nextAttemptAt.isSmallerOrEqualValue(now)));
 
-  /// Забирает только `queued`: два изолята (UI и WorkManager) не должны
-  /// качать один трек параллельно в один `.part`.
-  Future<DownloadTask?> claim(String localTrackId) async {
+  Future<DownloadTask?> nextTask({DownloadOrigin? origin}) {
+    final now = DateTime.now();
+    return (_db.select(_db.downloadTasks)
+          ..where((t) {
+            final ready = _claimableFilter(t, now);
+            return origin == null ? ready : ready & t.origin.equals(origin.name);
+          })
+          ..orderBy([
+            (t) => OrderingTerm.asc(t.priority),
+            (t) => OrderingTerm.asc(t.createdAt),
+          ])
+          ..limit(1))
+        .getSingleOrNull();
+  }
+
+  /// Забирает `queued` (или созревший `failed`): два изолята (UI и WorkManager)
+  /// не должны качать один трек параллельно в один `.part`.
+  Future<DownloadTask?> claim(String localTrackId) => _db.transaction(() async {
     final current = await byId(localTrackId);
     if (current == null) return null;
+    final now = DateTime.now();
     final updated =
-        await (_db.update(_db.downloadTasks)..where(
-              (t) =>
-                  t.localTrackId.equals(localTrackId) &
-                  t.state.equals(DownloadTaskState.queued.name),
-            ))
+        await (_db.update(
+              _db.downloadTasks,
+            )..where((t) => t.localTrackId.equals(localTrackId) & _claimableFilter(t, now)))
             .write(
               DownloadTasksCompanion(
                 state: Value(DownloadTaskState.downloading.name),
                 attempts: Value(current.attempts + 1),
                 lastError: const Value(null),
                 nextAttemptAt: const Value(null),
-                updatedAt: Value(DateTime.now()),
+                updatedAt: Value(now),
               ),
             );
     if (updated == 0) return null;
     return byId(localTrackId);
-  }
+  });
 
   Future<void> updateProgress(
     String localTrackId, {
@@ -257,14 +283,35 @@ class DownloadsDao {
     ),
   );
 
-  Future<void> exclude(String localTrackId, {String? reason}) => _write(
-    localTrackId,
-    DownloadTasksCompanion(
-      state: Value(DownloadTaskState.excluded.name),
-      lastError: Value(reason),
-      updatedAt: Value(DateTime.now()),
-    ),
-  );
+  Future<void> exclude(String localTrackId, {String? reason}) =>
+      _db.transaction(() async {
+        final existing = await byId(localTrackId);
+        final now = DateTime.now();
+        if (existing == null) {
+          await _db
+              .into(_db.downloadTasks)
+              .insert(
+                DownloadTasksCompanion.insert(
+                  localTrackId: localTrackId,
+                  state: Value(DownloadTaskState.excluded.name),
+                  origin: Value(DownloadOrigin.auto.name),
+                  priority: const Value(autoPriority),
+                  lastError: Value(reason),
+                  createdAt: Value(now),
+                  updatedAt: Value(now),
+                ),
+              );
+          return;
+        }
+        await _write(
+          localTrackId,
+          DownloadTasksCompanion(
+            state: Value(DownloadTaskState.excluded.name),
+            lastError: Value(reason),
+            updatedAt: Value(now),
+          ),
+        );
+      });
 
   Future<void> remove(String localTrackId) => (_db.delete(
     _db.downloadTasks,
@@ -311,9 +358,20 @@ class DownloadsDao {
   /// После смерти процесса задача остаётся в `downloading` навсегда: очередь
   /// её не видит, а статистика показывает вечную загрузку. `.part` на диске
   /// уже есть, поэтому просто возвращаем её в `queued`.
-  Future<int> requeueStale() =>
-      (_db.update(_db.downloadTasks)
-            ..where((t) => t.state.equals(DownloadTaskState.downloading.name)))
+  Future<int> requeueStale({
+    Set<String> excludeIds = const {},
+    bool includeAuto = true,
+  }) =>
+      (_db.update(_db.downloadTasks)..where((t) {
+            var filter = t.state.equals(DownloadTaskState.downloading.name);
+            if (!includeAuto) {
+              filter = filter & t.origin.equals(DownloadOrigin.manual.name);
+            }
+            if (excludeIds.isNotEmpty) {
+              filter = filter & t.localTrackId.isNotIn(excludeIds);
+            }
+            return filter;
+          }))
           .write(
             DownloadTasksCompanion(
               state: Value(DownloadTaskState.queued.name),

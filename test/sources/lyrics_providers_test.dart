@@ -74,4 +74,85 @@ void main() {
     expect(lyrics.lines.first.end, const Duration(milliseconds: 4250));
     expect(lyrics.lines.last.text, 'Second line');
   });
+
+  test('BUG-19: Musixmatch parseMacro фильтрует битый time/total и сортирует строки', () {
+    final body = jsonEncode([
+      {
+        'text': 'Late line',
+        'time': {'total': 5.0},
+      },
+      {
+        'text': 'Negative',
+        'time': {'total': -1},
+      },
+      {
+        'text': 'Early line',
+        'time': {'total': 1.0},
+      },
+    ]);
+    final lyrics = MusixmatchLyrics.parseMacro({
+      'message': {
+        'body': {
+          'macro_calls': {
+            'track.subtitles.get': {
+              'message': {
+                'body': {
+                  'subtitle_list': [
+                    {
+                      'subtitle': {'subtitle_body': body},
+                    },
+                  ],
+                },
+              },
+            },
+          },
+        },
+      },
+    });
+    expect(lyrics.lines.map((l) => l.text), ['Early line', 'Late line']);
+    expect(lyrics.lines.first.end, const Duration(seconds: 5));
+  });
+
+  test('BUG-19: NetEase pickSong проверяет артиста и отбрасывает пустой norm(title)', () {
+    final data = {
+      'result': {
+        'songs': [
+          {
+            'id': 1,
+            'name': 'Hello',
+            'duration': 200000,
+            'artists': [
+              {'name': 'Wrong Artist'},
+            ],
+          },
+          {
+            'id': 2,
+            'name': 'Hello',
+            'duration': 200000,
+            'artists': [
+              {'name': 'Adele'},
+            ],
+          },
+        ],
+      },
+    };
+    expect(
+      NetEaseLyrics.pickSong(
+        data,
+        'Hello',
+        const Duration(seconds: 200),
+        artist: 'Adele',
+      ),
+      2,
+    );
+    expect(
+      NetEaseLyrics.pickSong(
+        data,
+        '(Instrumental)',
+        const Duration(seconds: 200),
+        artist: 'Adele',
+      ),
+      isNull,
+    );
+  });
 }

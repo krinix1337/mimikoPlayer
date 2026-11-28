@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
@@ -14,6 +15,7 @@ class WavySlider extends StatefulWidget {
     required this.playing,
     this.onChanged,
     this.onChangeEnd,
+    this.onChangeCancel,
   });
 
   /// 0..1.
@@ -21,6 +23,7 @@ class WavySlider extends StatefulWidget {
   final bool playing;
   final ValueChanged<double>? onChanged;
   final ValueChanged<double>? onChangeEnd;
+  final VoidCallback? onChangeCancel;
 
   @override
   State<WavySlider> createState() => _WavySliderState();
@@ -38,6 +41,8 @@ class _WavySliderState extends State<WavySlider> with TickerProviderStateMixin {
     duration: const Duration(milliseconds: 400),
   );
   bool _dragging = false;
+  bool _horizontalDragging = false;
+  int _gestureSeq = 0;
 
   @override
   void didChangeDependencies() {
@@ -77,16 +82,43 @@ class _WavySliderState extends State<WavySlider> with TickerProviderStateMixin {
       ((local.dx - _WavePainter.inset) / (width - _WavePainter.inset * 2))
           .clamp(0.0, 1.0);
 
-  void _start(Offset local, double width) {
+  void _start(Offset local, double width, {bool horizontal = false}) {
+    _gestureSeq++;
+    _horizontalDragging = horizontal;
     setState(() => _dragging = true);
     _sync();
     widget.onChanged?.call(_valueAt(local, width));
   }
 
   void _end(double value) {
+    _gestureSeq++;
+    _horizontalDragging = false;
     setState(() => _dragging = false);
     _sync();
     widget.onChangeEnd?.call(value);
+  }
+
+  void _cancel() {
+    _gestureSeq++;
+    _horizontalDragging = false;
+    setState(() => _dragging = false);
+    _sync();
+    if (widget.onChangeCancel != null) {
+      widget.onChangeCancel!();
+    } else {
+      widget.onChangeEnd?.call(widget.value);
+    }
+  }
+
+  void _cancelTapIfNotDragging() {
+    final seq = _gestureSeq;
+    // При переходе удержания в горизонтальный свайп Flutter вызывает onTapCancel
+    // сразу перед onHorizontalDragStart внутри того же кадра событий.
+    scheduleMicrotask(() {
+      if (mounted && _gestureSeq == seq && !_horizontalDragging) {
+        _cancel();
+      }
+    });
   }
 
   @override
@@ -102,17 +134,18 @@ class _WavySliderState extends State<WavySlider> with TickerProviderStateMixin {
           child: GestureDetector(
             behavior: HitTestBehavior.opaque,
             onHorizontalDragStart: enabled
-                ? (d) => _start(d.localPosition, width)
+                ? (d) => _start(d.localPosition, width, horizontal: true)
                 : null,
             onHorizontalDragUpdate: enabled
                 ? (d) => widget.onChanged!(_valueAt(d.localPosition, width))
                 : null,
             onHorizontalDragEnd: enabled ? (_) => _end(widget.value) : null,
-            onHorizontalDragCancel: enabled ? () => _end(widget.value) : null,
+            onHorizontalDragCancel: enabled ? _cancel : null,
             onTapDown: enabled ? (d) => _start(d.localPosition, width) : null,
             onTapUp: enabled
                 ? (d) => _end(_valueAt(d.localPosition, width))
                 : null,
+            onTapCancel: enabled ? _cancelTapIfNotDragging : null,
             child: SizedBox(
               height: 44,
               width: width,

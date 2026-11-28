@@ -16,8 +16,17 @@ Future<Prefs> loadPrefs(AppDatabase db) async {
   final raw = await db.settingsDao.value(prefsKey);
   if (raw == null) {
     final legacy = await db.settingsDao.value(legacyThemeModeKey);
+    var decodedLegacy = legacy;
+    if (legacy != null) {
+      try {
+        final parsed = jsonDecode(legacy);
+        if (parsed is String) decodedLegacy = parsed;
+      } on FormatException {
+        // Не JSON-строка: сравниваем со значением как есть.
+      }
+    }
     final mode = ThemeMode.values.firstWhere(
-      (mode) => mode.name == legacy,
+      (mode) => mode.name == decodedLegacy,
       orElse: () => ThemeMode.dark,
     );
     return Prefs(themeMode: mode);

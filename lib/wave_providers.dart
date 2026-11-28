@@ -49,6 +49,9 @@ final waveStationsProvider = FutureProvider<List<WaveStation>>((ref) async {
   await source.warmUp();
   final cover = source.playlistCover(WaveStationIds.coolMusicPlaylist);
   final all = await source.station.stations(limit: 200);
+  if (all.isEmpty) {
+    throw StateError('wave stations unavailable');
+  }
   final byId = {for (final station in all) station.id: station};
   return [
     for (final id in _genreOrder) ?byId[id],
@@ -100,7 +103,14 @@ final waveTracksProvider = FutureProvider<List<WaveTrack>>((ref) async {
       ? (List<SourceTrack>.of(
           await source.playlistTracks(WaveStationIds.coolMusicPlaylist),
         )..shuffle())
-      : await source.station.waveMany(station: station);
+      : await source.station.waveMany(
+          station: station,
+          batches: 5,
+          target: 24,
+        );
+  if (base.isEmpty) {
+    throw StateError('wave tracks unavailable');
+  }
   final fetched = withSoundCloud && station != WaveStationIds.coolMusic
       ? await _soundCloudWave(ref, base)
       : base;
@@ -128,7 +138,7 @@ final waveTracksProvider = FutureProvider<List<WaveTrack>>((ref) async {
     ids: ids,
     recent: recent,
     disliked: disliked,
-    minFresh: 3,
+    minFresh: 15,
   );
   return [
     for (final i in picked) WaveTrack(localTrackId: ids[i], source: tracks[i]),
@@ -142,7 +152,11 @@ final waveSettingsProvider = FutureProvider<WaveSettings?>((ref) async {
   if (source == null) return null;
   if (!ref.watch(yandexReadyProvider)) return null;
   await source.warmUp();
-  return source.station.settings(WaveStationIds.myVibe);
+  final settings = await source.station.settings(WaveStationIds.myVibe);
+  if (settings == null) {
+    throw StateError('wave settings unavailable');
+  }
+  return settings;
 });
 
 /// Запуск выбранной волны: берёт треки станции и кладёт их в очередь радио.
@@ -154,18 +168,26 @@ Future<bool> startWave(WidgetRef ref) async {
   final station = ref.read(stationProvider);
   final title = ref.read(waveStationTitleProvider);
   final soundCloud = ref.read(prefsProvider).waveSoundCloud;
-  final tracks = await ref.read(waveTracksProvider.future);
-  if (tracks.isEmpty) return false;
-  await controller.playQueue(
-    [for (final track in tracks) track.localTrackId],
-    sourceHint: {
-      'kind': 'radio',
-      'station': station,
-      'title': title,
-      'soundcloud': soundCloud && station != WaveStationIds.coolMusic,
-    },
-  );
-  return true;
+  try {
+    if (ref.read(waveTracksProvider).hasError) {
+      ref.invalidate(waveTracksProvider);
+    }
+    final tracks = await ref.read(waveTracksProvider.future);
+    if (tracks.isEmpty) return false;
+    await controller.playQueue(
+      [for (final track in tracks) track.localTrackId],
+      sourceHint: {
+        'kind': 'radio',
+        'station': station,
+        'title': title,
+        'soundcloud': soundCloud && station != WaveStationIds.coolMusic,
+      },
+    );
+    return true;
+  } on Object {
+    if (ref.context.mounted) ref.invalidate(waveTracksProvider);
+    return false;
+  }
 }
 
 /// Режим «SoundCloud»: волна целиком из SoundCloud. Затравка — исполнители

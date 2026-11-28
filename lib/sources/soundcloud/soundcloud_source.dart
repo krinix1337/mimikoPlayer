@@ -69,13 +69,21 @@ class SoundCloudSource implements MusicSource {
       if (track == null) continue;
       final title = '${track['title'] ?? ''}'.trim();
       final meta = track['publisher_metadata'];
-      final artist = meta is Map && '${meta['artist'] ?? ''}'.trim().isNotEmpty
-          ? '${meta['artist']}'.trim()
-          : '${(track['user'] as Map?)?['username'] ?? ''}'.trim();
+      final metaArtist = meta is Map ? '${meta['artist'] ?? ''}'.trim() : '';
+      final userArtist = '${(track['user'] as Map?)?['username'] ?? ''}'.trim();
+      final artist = metaArtist.isNotEmpty ? metaArtist : userArtist;
       if (title.isEmpty) continue;
-      // Заголовок на SoundCloud часто уже «Исполнитель - Трек».
+      final alreadyHasMetaArtist =
+          metaArtist.isNotEmpty &&
+          RegExp(
+            '^${RegExp.escape(metaArtist)}\\s*[-–—]\\s',
+            caseSensitive: false,
+          ).hasMatch(title);
+      final looksLikeArtistTitle =
+          metaArtist.isEmpty &&
+          RegExp(r'^.{2,80}?\s+[-–—]\s+.{2,}$').hasMatch(title);
       rows.add(
-        RegExp(r'\s[-–—]\s').hasMatch(title) || artist.isEmpty
+        artist.isEmpty || alreadyHasMetaArtist || looksLikeArtistTitle
             ? title
             : '$artist - $title',
       );
@@ -214,6 +222,7 @@ class SoundCloudSource implements MusicSource {
         track.artists.any((artist) => normalizeArtist(artist) == wanted);
     for (final pass in const [
       (plays: _radioMinPlays, sameArtist: true),
+      (plays: 0, sameArtist: true),
       (plays: _radioMinPlays, sameArtist: false),
       (plays: 0, sameArtist: false),
     ]) {
@@ -255,9 +264,14 @@ class SoundCloudSource implements MusicSource {
     ];
     if (wanted.isEmpty) return const [];
     try {
-      final reply = await _api.tracks(wanted);
-      final parsed = SoundCloudDto.tracks(reply.data);
-      final byId = {for (final track in parsed) track.ref.remoteId: track};
+      final byId = <String, SourceTrack>{};
+      for (var i = 0; i < wanted.length; i += 50) {
+        final chunk = wanted.sublist(i, (i + 50).clamp(0, wanted.length));
+        final reply = await _api.tracks(chunk);
+        for (final track in SoundCloudDto.tracks(reply.data)) {
+          byId[track.ref.remoteId] = track;
+        }
+      }
       return [for (final remoteId in wanted) ?byId[remoteId]];
     } on Object catch (error) {
       AppLogger.instance.warn('soundcloud tracks: $error');
@@ -347,6 +361,12 @@ class SoundCloudSource implements MusicSource {
           SoundCloudDto.expiresAt(mediaUrl) ??
           now.add(const Duration(hours: 1));
       final ttl = expiresAt.difference(now);
+      final bitrateKbps = SoundCloudDto.bitrateOf(transcoding);
+      final actualQuality = bitrateKbps >= 192
+          ? Quality.high
+          : (bitrateKbps >= 128
+                ? Quality.normal
+                : (bitrateKbps > 0 ? Quality.low : Quality.auto));
       return StreamReady(
         target: StreamUrl(
           url: Uri.parse(mediaUrl),
@@ -354,9 +374,9 @@ class SoundCloudSource implements MusicSource {
           cacheKey: track.ref.remoteId,
         ),
         source: id,
-        quality: preferred,
+        quality: actualQuality,
         codec: SoundCloudDto.codecOf(transcoding),
-        bitrateKbps: SoundCloudDto.bitrateOf(transcoding),
+        bitrateKbps: bitrateKbps,
         ttlHint: ttl > streamTtlMax ? streamTtlMax : ttl,
       );
     } on Object catch (error) {
@@ -377,8 +397,9 @@ class SoundCloudSource implements MusicSource {
   Future<void> reportPlaybackEvent(
     SourceTrack track,
     PlaybackEventType type,
-    Duration played,
-  ) async {}
+    Duration played, {
+    String? station,
+  }) async {}
 
   @override
   Future<void> dispose() => _api.dispose();

@@ -299,6 +299,19 @@ Widget liftSnackBars(BuildContext context, double lift, Widget child) {
   );
 }
 
+/// Помечает, что выше по дереву [AppShell] уже рисует нижний мини-плеер:
+/// вложенные экраны внутри оболочки не должны добавлять второй [MiniPlayer].
+class ShellMiniPlayerScope extends InheritedWidget {
+  const ShellMiniPlayerScope({super.key, required super.child});
+
+  static bool hasAncestor(BuildContext context) =>
+      context.dependOnInheritedWidgetOfExactType<ShellMiniPlayerScope>() !=
+      null;
+
+  @override
+  bool updateShouldNotify(ShellMiniPlayerScope oldWidget) => false;
+}
+
 class MiniPlayerHost extends ConsumerWidget {
   const MiniPlayerHost({super.key, required this.child});
 
@@ -309,6 +322,7 @@ class MiniPlayerHost extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    if (ShellMiniPlayerScope.hasAncestor(context)) return child;
     final enabled = ref.watch(prefsProvider.select((p) => p.showMiniPlayer));
     final hasTrack = ref.watch(
       playerSnapshotProviderValue.select((s) => s.current != null),

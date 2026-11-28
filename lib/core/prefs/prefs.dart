@@ -397,12 +397,15 @@ final class Prefs {
       eqCustomGains: switch (json['eq_custom_gains']) {
         final List<Object?> items when items.length == 10 => [
           for (final item in items)
-            ((item as num?)?.toDouble() ?? 0).clamp(-12.0, 12.0).toDouble(),
+            (item is num && item.isFinite ? item.toDouble() : 0.0)
+                .clamp(-12.0, 12.0)
+                .toDouble(),
         ],
         _ => const [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
       },
       eqCustomLevel: switch (json['eq_custom_level']) {
-        final num value => value.toDouble().clamp(-12.0, 12.0).toDouble(),
+        final num value when value.isFinite =>
+          value.toDouble().clamp(-12.0, 12.0).toDouble(),
         _ => 0,
       },
       searchHistory: switch (json['search_history']) {

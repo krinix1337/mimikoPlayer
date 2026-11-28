@@ -189,7 +189,6 @@ final appRouterProvider = GoRouter(
           routes: [
             GoRoute(
               path: 'liked',
-              parentNavigatorKey: _rootKey,
               pageBuilder: (context, state) => slideUpPage(
                 state,
                 const CollectionKindScreen(kind: CollectionKind.liked),
@@ -197,7 +196,6 @@ final appRouterProvider = GoRouter(
             ),
             GoRoute(
               path: 'disliked',
-              parentNavigatorKey: _rootKey,
               pageBuilder: (context, state) => slideUpPage(
                 state,
                 const CollectionKindScreen(kind: CollectionKind.disliked),
@@ -205,7 +203,6 @@ final appRouterProvider = GoRouter(
             ),
             GoRoute(
               path: 'files',
-              parentNavigatorKey: _rootKey,
               pageBuilder: (context, state) => slideUpPage(
                 state,
                 const CollectionKindScreen(kind: CollectionKind.files),
@@ -213,7 +210,6 @@ final appRouterProvider = GoRouter(
             ),
             GoRoute(
               path: 'recent',
-              parentNavigatorKey: _rootKey,
               pageBuilder: (context, state) => slideUpPage(
                 state,
                 const CollectionKindScreen(kind: CollectionKind.recent),
@@ -221,7 +217,6 @@ final appRouterProvider = GoRouter(
             ),
             GoRoute(
               path: 'downloaded',
-              parentNavigatorKey: _rootKey,
               pageBuilder: (context, state) => slideUpPage(
                 state,
                 const CollectionKindScreen(kind: CollectionKind.downloaded),
@@ -229,13 +224,11 @@ final appRouterProvider = GoRouter(
             ),
             GoRoute(
               path: 'playlists',
-              parentNavigatorKey: _rootKey,
               pageBuilder: (context, state) =>
                   slideUpPage(state, const PlaylistsScreen()),
               routes: [
                 GoRoute(
                   path: ':id',
-                  parentNavigatorKey: _rootKey,
                   pageBuilder: (context, state) => slideUpPage(
                     state,
                     PlaylistScreen(
@@ -433,7 +426,15 @@ class AppShell extends ConsumerWidget {
         // Экраны вкладок — отдельные Scaffold под плавающей навигацией:
         // их уведомления вставали у нижнего края и прятались под мини-плеер.
         // Поднимаем их на высоту панели (её Scaffold отдаёт в padding).
-        child: ScrollActivityTracker(child: child),
+        child: Builder(
+          builder: (bodyContext) => ShellMiniPlayerScope(
+            child: liftSnackBars(
+              bodyContext,
+              MediaQuery.paddingOf(bodyContext).bottom,
+              ScrollActivityTracker(child: child),
+            ),
+          ),
+        ),
       ),
       // SafeArea снаружи, а внутренний нижний отступ навбара убираем:
       // иначе он добавлял пустоту под подписями и пилюля выглядела

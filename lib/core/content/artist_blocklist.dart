@@ -31,7 +31,9 @@ class ArtistBlocklist extends ChangeNotifier {
       final decoded = jsonDecode(raw);
       if (decoded is Map) {
         _names = {
-          for (final entry in decoded.entries) '${entry.key}': '${entry.value}',
+          for (final entry in decoded.entries)
+            if ('${entry.key}'.trim().isNotEmpty)
+              '${entry.key}': '${entry.value}',
         };
         notifyListeners();
       }
@@ -40,21 +42,26 @@ class ArtistBlocklist extends ChangeNotifier {
     }
   }
 
-  bool isBlockedName(String artist) =>
-      _names.containsKey(normalizeArtist(artist));
+  bool isBlockedName(String artist) {
+    final norm = normalizeArtist(artist);
+    return norm.isNotEmpty && _names.containsKey(norm);
+  }
 
   /// Любой из исполнителей трека в списке — трек скрываем.
   bool isBlocked(Iterable<String> artists) => artists.any(isBlockedName);
 
   Future<void> block(AppDatabase db, String artist) async {
     final name = artist.trim();
-    if (name.isEmpty) return;
-    _names = {..._names, normalizeArtist(name): name};
+    final norm = normalizeArtist(name);
+    if (name.isEmpty || norm.isEmpty) return;
+    _names = {..._names, norm: name};
     await _save(db);
   }
 
   Future<void> unblock(AppDatabase db, String artist) async {
-    final next = {..._names}..remove(normalizeArtist(artist));
+    final norm = normalizeArtist(artist);
+    if (norm.isEmpty) return;
+    final next = {..._names}..remove(norm);
     _names = next;
     await _save(db);
   }

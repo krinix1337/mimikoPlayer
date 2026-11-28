@@ -35,7 +35,7 @@ class MimikoPlatform {
         'getMediaInfo',
         path,
       );
-      if (raw == null) return const LocalMediaInfo();
+      if (raw == null) return const LocalMediaInfo(failed: true);
       return LocalMediaInfo(
         title: raw['title'] as String?,
         artist: raw['artist'] as String?,
@@ -45,9 +45,9 @@ class MimikoPlatform {
       );
     } on PlatformException catch (error) {
       AppLogger.instance.warn('тег не прочитался: ${error.message}');
-      return const LocalMediaInfo();
+      return const LocalMediaInfo(failed: true);
     } on MissingPluginException {
-      return const LocalMediaInfo();
+      return const LocalMediaInfo(failed: true);
     }
   }
 
@@ -194,6 +194,7 @@ final class LocalMediaInfo {
     this.album,
     this.durationMs = 0,
     this.art,
+    this.failed = false,
   });
 
   final String? title;
@@ -201,6 +202,7 @@ final class LocalMediaInfo {
   final String? album;
   final int durationMs;
   final Uint8List? art;
+  final bool failed;
 
   bool get isEmpty =>
       title == null &&

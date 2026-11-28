@@ -45,9 +45,10 @@ Future<void> changePlaylistCover(
   String playlistId,
 ) async {
   final cover = await pickPlaylistCoverFile();
-  if (cover == null) return;
+  if (cover == null || !context.mounted) return;
   final db = ref.read(appServicesProvider).db;
   await db.libraryDao.setPlaylistCover(playlistId, cover);
+  if (!context.mounted) return;
   ref.invalidate(playlistsProvider);
   ref.invalidate(playlistProvider(playlistId));
 }

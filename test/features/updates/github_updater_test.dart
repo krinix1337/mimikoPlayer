@@ -10,6 +10,9 @@ void main() {
     expect(compareVersions('v1.3.1', '1.3.0+6'), 1);
     expect(compareVersions('1.3.0', '1.3.0+6'), 0);
     expect(compareVersions('1.3.0-beta', '1.3.0'), -1);
+    expect(compareVersions('1.3.0+fix-1', '1.3.0'), 0);
+    expect(compareVersions('1.3.1-beta.2', '1.3.1-beta.1'), 1);
+    expect(compareVersions('1.3.1-alpha', '1.3.1-beta'), -1);
     expect(compareVersions('1.4', '1.3.9'), 1);
     expect(compareVersions('1.10.0', '1.9.9'), 1);
   });
@@ -77,5 +80,25 @@ void main() {
     );
     expect(await GithubUpdater.verifyDigest(file, 'sha256:deadbeef'), isFalse);
     await file.delete();
+  });
+
+  test('релиз 1.4.3 определяется как обновление поверх 1.4.2', () {
+    expect(compareVersions('1.4.3', '1.4.2'), 1);
+    expect(compareVersions('1.4.3+16', '1.4.2+15'), 1);
+    final release = UpdateRelease.fromReleaseJson({
+      'tag_name': 'v1.4.3',
+      'assets': [
+        {
+          'id': 42,
+          'name': 'mimikoPlayer-1.4.3.apk',
+          'size': 71000000,
+          'url': 'https://api.github.com/assets/42',
+          'digest': 'sha256:00',
+        },
+      ],
+    });
+    expect(release, isNotNull);
+    expect(release!.isNewerThan('1.4.2'), isTrue);
+    expect(release.isNewerThan('1.4.3'), isFalse);
   });
 }

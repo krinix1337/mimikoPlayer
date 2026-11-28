@@ -54,10 +54,10 @@ SourceTrack? pickCrossSourceMatch(
         candidateTitle.length >= 4 &&
         (fullKey.contains(candidateTitle) || titleKey.contains(candidateTitle));
     // Совпадения только по названию мало: так подставляются каверы и чужие
-    // песни с тем же названием. Исполнитель должен подтвердиться отдельно.
-    if (!artistHit) continue;
+    // песни с тем же названием. Исполнитель и название должны совпасть.
+    if (!artistHit || (!titleExact && !titleInside)) continue;
 
-    var score = titleExact ? 100 : (titleInside ? 60 : 0);
+    var score = titleExact ? 100 : 60;
     if (artistHit) score += 30;
     score -= (candidate.duration - duration).inSeconds.abs() ~/ 4;
     if (score > bestScore) {
@@ -91,7 +91,7 @@ String normalizeMatchText(String input) {
     ' ',
   );
   text = text.replaceAll(RegExp(r'\b(feat|ft|prod)\b.*$'), ' ');
-  text = text.replaceAll(RegExp(r'[^a-zа-я0-9]+'), ' ');
+  text = text.replaceAll(RegExp(r'[^\p{L}\p{N}]+', unicode: true), ' ');
   return text.trim().replaceAll(RegExp(r'\s+'), ' ');
 }
 

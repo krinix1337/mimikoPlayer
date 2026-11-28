@@ -43,7 +43,12 @@ class NetEaseLyrics {
         '/search/get',
         queryParameters: {'s': '$artist $title', 'type': 1, 'limit': 10},
       );
-      final id = pickSong(_asMap(search.data), title, duration);
+      final id = pickSong(
+        _asMap(search.data),
+        title,
+        duration,
+        artist: artist,
+      );
       if (id == null) {
         AppLogger.instance.info('NetEase: трек не найден');
         return _empty;
@@ -56,8 +61,8 @@ class NetEaseLyrics {
       final text = lrc is Map ? lrc['lyric'] : null;
       if (text is! String || text.trim().isEmpty) return _empty;
       final parsed = LrcLib.parse({'syncedLyrics': text});
-      // У инструменталов NetEase отдаёт заглушку «纯音乐，请欣赏».
-      if (parsed.lines.length <= 1) return _empty;
+      // Отсеиваем инструментальные заглушки («纯音乐，请欣赏») и титры авторов.
+      if (_isStub(parsed)) return _empty;
       return parsed;
     } on Object catch (error) {
       AppLogger.instance.warn('NetEase: $error');
@@ -65,20 +70,43 @@ class NetEaseLyrics {
     }
   }
 
+  static bool _isStub(Lyrics parsed) {
+    final meaningful = parsed.lines.where((line) {
+      final t = line.text.trim();
+      if (t.isEmpty) return false;
+      return !RegExp(
+        r'^(?:作词|作曲|编曲|制作人|混音|统筹|监制|和声|吉他|贝斯|鼓|'
+        r'lyricist|composer|arranger|producer|mixed\s+by|纯音乐)',
+        caseSensitive: false,
+      ).hasMatch(t);
+    }).length;
+    return meaningful <= 1;
+  }
+
   /// Ответ приходит как text/plain с JSON внутри — разбираем сами.
   static Map? _asMap(Object? data) {
     if (data is Map) return data;
     if (data is! String || data.isEmpty) return null;
-    final decoded = jsonDecode(data);
-    return decoded is Map ? decoded : null;
+    try {
+      final decoded = jsonDecode(data);
+      return decoded is Map ? decoded : null;
+    } on FormatException {
+      return null;
+    }
   }
 
   /// Песня с ближайшей длительностью (допуск 5 с) — чужие тайминги хуже,
-  /// чем их отсутствие. Название сверяем мягко: без регистра и скобок.
-  static int? pickSong(Map? data, String title, Duration duration) {
+  /// чем их отсутствие. Название и исполнитель сверяются мягко.
+  static int? pickSong(
+    Map? data,
+    String title,
+    Duration duration, {
+    String? artist,
+  }) {
     final songs = (data?['result'] as Map?)?['songs'];
     if (songs is! List) return null;
     final wanted = _norm(title);
+    final wantedArtist = artist == null ? '' : _norm(artist);
     int? best;
     var bestDelta = 1 << 30;
     for (final song in songs) {
@@ -87,10 +115,26 @@ class NetEaseLyrics {
       final ms = song['duration'] ?? song['dt'];
       if (id is! int || ms is! num) continue;
       final name = _norm('${song['name'] ?? ''}');
-      if (wanted.isNotEmpty &&
-          !name.contains(wanted) &&
-          !wanted.contains(name)) {
-        continue;
+      if (wanted.isEmpty || name.isEmpty) continue;
+      final titleMatches = name == wanted ||
+          (wanted.length >= 2 &&
+              name.length >= 2 &&
+              (name.contains(wanted) || wanted.contains(name)));
+      if (!titleMatches) continue;
+      if (wantedArtist.isNotEmpty) {
+        final rawArtists = song['artists'] ?? song['ar'];
+        if (rawArtists is List && rawArtists.isNotEmpty) {
+          final names = [
+            for (final a in rawArtists)
+              if (a is Map) _norm('${a['name'] ?? ''}'),
+          ].where((n) => n.isNotEmpty).toList();
+          if (names.isNotEmpty &&
+              !names.any(
+                (n) => n.contains(wantedArtist) || wantedArtist.contains(n),
+              )) {
+            continue;
+          }
+        }
       }
       final delta = (ms / 1000 - duration.inSeconds).abs().round();
       if (delta > 5 || delta >= bestDelta) continue;

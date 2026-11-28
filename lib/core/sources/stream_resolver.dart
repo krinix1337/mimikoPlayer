@@ -98,6 +98,7 @@ final class StreamResolver {
   /// Совпадающие запросы (prefetch и тап из UI одновременно) не должны делать
   /// две одинаковые подписи.
   final Map<String, Future<StreamResult>> _inFlight = {};
+  int _cacheEpoch = 0;
 
   Future<ResolveResult> resolve({
     required String localTrackId,
@@ -127,18 +128,24 @@ final class StreamResolver {
       if (!bypassCache) {
         final blocked = await store.activeFailure(localTrackId, source.id);
         if (blocked != null) {
-          failures.add(SourceFailure(source: source.id, reason: blocked));
+          final failure = SourceFailure(source: source.id, reason: blocked);
+          failures.add(failure);
+          if (!failure.fallbackToNextSource) {
+            return ResolveResult.failed(failures);
+          }
           continue;
         }
       }
 
       if (bypassCache) {
+        _clearLruFor(localTrackId, source.id);
         await store.invalidate(localTrackId, source.id);
       } else if (await _fromCache(localTrackId, source.id, quality)
           case final ResolvedPlayback cached) {
         return ResolveResult.ok(cached);
       }
 
+      final epoch = _cacheEpoch;
       final outcome = await _askSource(
         source,
         track,
@@ -150,8 +157,16 @@ final class StreamResolver {
       switch (outcome) {
         case final StreamReady ready:
           final playback = _pin(localTrackId, ready);
-          _remember(_key(localTrackId, source.id, quality), playback);
-          await store.put(playback);
+          if (epoch == _cacheEpoch) {
+            _remember(_key(localTrackId, source.id, quality), playback);
+            if (playback.quality != quality) {
+              _remember(
+                _key(localTrackId, source.id, playback.quality),
+                playback,
+              );
+            }
+            await store.put(playback);
+          }
           return ResolveResult.ok(playback);
 
         case StreamFailed(:final failure):
@@ -178,9 +193,26 @@ final class StreamResolver {
     Quality quality,
   ) async {
     final now = DateTime.now();
-    if (_lru[_key(localTrackId, source, quality)] case final hit?) {
-      if (hit.canReuseAt(now)) return hit.asCached();
-      _lru.remove(_key(localTrackId, source, quality));
+    final key = _key(localTrackId, source, quality);
+    if (_lru[key] case final hit?) {
+      if (hit.canReuseAt(now) && _fits(hit, quality)) {
+        return hit.asCached();
+      }
+      _lru.remove(key);
+    }
+    if (quality == Quality.auto) {
+      for (final q in const [
+        Quality.lossless,
+        Quality.high,
+        Quality.normal,
+        Quality.low,
+      ]) {
+        final qKey = _key(localTrackId, source, q);
+        if (_lru[qKey] case final hit?) {
+          if (hit.canReuseAt(now)) return hit.asCached();
+          _lru.remove(qKey);
+        }
+      }
     }
     if (await store.cached(localTrackId, source, quality) case final stored?) {
       if (stored.canReuseAt(now) && _fits(stored, quality)) {
@@ -200,12 +232,13 @@ final class StreamResolver {
   ) {
     final key = _key(localTrackId, source.id, quality);
     if (bypassCache) {
-      _lru.remove(key);
+      _clearLruFor(localTrackId, source.id);
     } else if (_inFlight[key] case final pending?) {
       return pending;
     }
 
-    final request = () async {
+    late final Future<StreamResult> request;
+    request = () async {
       try {
         await source.warmUp();
         return await source.resolveStream(track, preferred: quality);
@@ -220,8 +253,14 @@ final class StreamResolver {
       }
     }();
 
-    if (!bypassCache) _inFlight[key] = request;
-    request.whenComplete(() => _inFlight.remove(key));
+    if (!bypassCache) {
+      _inFlight[key] = request;
+      request.whenComplete(() {
+        if (identical(_inFlight[key], request)) {
+          _inFlight.remove(key);
+        }
+      });
+    }
     return request;
   }
 
@@ -251,6 +290,7 @@ final class StreamResolver {
   /// Сброс памяти при смене режима цензуры: иначе закэшированная ссылка
   /// продолжит играть после переключателя.
   void clearMemoryCache() {
+    _cacheEpoch++;
     _lru.clear();
     _inFlight.clear();
   }
@@ -265,8 +305,15 @@ final class StreamResolver {
 
   /// Self-heal: 401/403 от хранилища означает протухшую подпись — сбрасываем
   /// кэш и в следующий раз подписываем заново.
-  Future<void> didLoseTrust(String localTrackId, SourceId source) =>
-      store.invalidate(localTrackId, source);
+  Future<void> didLoseTrust(String localTrackId, SourceId source) {
+    _clearLruFor(localTrackId, source);
+    return store.invalidate(localTrackId, source);
+  }
+
+  void _clearLruFor(String localTrackId, SourceId source) {
+    final prefix = '$localTrackId|${source.wire}|';
+    _lru.removeWhere((key, _) => key.startsWith(prefix));
+  }
 
   static String _key(String localTrackId, SourceId source, Quality quality) =>
       '$localTrackId|${source.wire}|${quality.wire}';

@@ -2282,6 +2282,12 @@ abstract class AppLocalizations {
   /// **'Подключено'**
   String get accountConnected;
 
+  /// No description provided for @accountSignIn.
+  ///
+  /// In ru, this message translates to:
+  /// **'Войти'**
+  String get accountSignIn;
+
   /// No description provided for @accountSignOut.
   ///
   /// In ru, this message translates to:
@@ -3253,6 +3259,18 @@ abstract class AppLocalizations {
   /// In ru, this message translates to:
   /// **'Кэш, загрузки и база'**
   String get settingsStorageSubtitle;
+
+  /// No description provided for @trackListCopy.
+  ///
+  /// In ru, this message translates to:
+  /// **'Скопировать список треков'**
+  String get trackListCopy;
+
+  /// No description provided for @trackListCopied.
+  ///
+  /// In ru, this message translates to:
+  /// **'Скопировано треков: {count}'**
+  String trackListCopied(int count);
 }
 
 class _AppLocalizationsDelegate

@@ -184,4 +184,61 @@ void main() {
     );
     expect(asked, payload.length);
   });
+
+  test('MIME application/vnd.apple.mpegurl уводит fetchResumable в fetchHls и проверяет накопительный лимит (BUG-07)', () async {
+    final hlsServer = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => hlsServer.close(force: true));
+
+    final seg = Uint8List.fromList(List.generate(40 * 1024, (i) => i % 251));
+    hlsServer.listen((req) async {
+      final res = req.response;
+      if (req.uri.path == '/stream') {
+        res.headers.contentType = ContentType('application', 'vnd.apple.mpegurl');
+        res.write('#EXTM3U\n/seg1.mp3\n/seg2.mp3\n');
+        await res.close();
+        return;
+      }
+      res.headers.contentType = ContentType('audio', 'mpeg');
+      res.contentLength = seg.length;
+      res.add(seg);
+      await res.close();
+    });
+
+    final audio = await DownloadService.fetchResumable(
+      url: Uri.parse('http://127.0.0.1:${hlsServer.port}/stream'),
+      dir: dir,
+      localTrackId: 't_hls',
+      partKey: 't_hls_soundcloud_normal',
+    );
+    expect(audio.codec, 'mp3');
+    expect(audio.bytes, seg.length * 2);
+
+    // Второй сегмент суммарно = 80 КБ -> превышает лимит 60 КБ.
+    await expectLater(
+      DownloadService.fetchResumable(
+        url: Uri.parse('http://127.0.0.1:${hlsServer.port}/stream'),
+        dir: dir,
+        localTrackId: 't_hls_limit',
+        partKey: 't_hls_limit_sc_normal',
+        fitsInLimit: (extra) async => extra <= 60 * 1024,
+      ),
+      throwsA(isA<DownloadLimitException>()),
+    );
+  });
+
+  test('разные partKey изолируют .part по источнику/качеству (BUG-07)', () async {
+    final wrongPart = File(p.join(dir.path, 't_1_yandex_normal.part'));
+    await wrongPart.writeAsBytes(Uint8List.fromList(List.filled(50 * 1024, 1)));
+
+    final audio = await DownloadService.fetchResumable(
+      url: Uri.parse('http://127.0.0.1:${server.port}/track'),
+      dir: dir,
+      localTrackId: 't_1',
+      partKey: 't_1_yandex_high',
+    );
+
+    expect(lastRange, isNull);
+    expect(audio.bytes, payload.length);
+    expect(await File(audio.path).readAsBytes(), payload);
+  });
 }

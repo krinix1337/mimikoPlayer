@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:phoneyandex/core/sources/music_source.dart';
 import 'package:phoneyandex/core/sources/registry.dart';
@@ -82,8 +84,9 @@ class FakeSource implements MusicSource {
   Future<void> reportPlaybackEvent(
     SourceTrack track,
     PlaybackEventType type,
-    Duration played,
-  ) async {}
+    Duration played, {
+    String? station,
+  }) async {}
 
   @override
   Future<void> dispose() async {}
@@ -357,4 +360,123 @@ void main() {
     expect(yandex.resolveCalls, 1);
     expect(results.every((r) => r.isOk), isTrue);
   });
+
+  test(
+    'BUG-16: didLoseTrust сбрасывает _lru, lossless не переиспользует high из _lru, activeFailure уважает fallbackToNextSource',
+    () async {
+      yandex.result = readyUrl(SourceId.yandex);
+      await run();
+      await resolver.didLoseTrust(trackId, SourceId.yandex);
+      await run();
+      expect(yandex.resolveCalls, 2);
+
+      // Запрос lossless при том же _lru с Quality.high не переиспользует high.
+      yandex.result = StreamReady(
+        target: StreamUrl(
+          url: Uri.parse('https://example.test/flac'),
+          expiresAt: DateTime.now().add(const Duration(minutes: 10)),
+        ),
+        source: SourceId.yandex,
+        quality: Quality.lossless,
+      );
+      final lossless = await resolver.resolve(
+        localTrackId: trackId,
+        variants: [variant(SourceId.yandex)],
+        quality: Quality.lossless,
+      );
+      expect(lossless.playback?.quality, Quality.lossless);
+      expect(yandex.resolveCalls, 3);
+
+      // Закешированный 429 (remoteThrottled) не продолжает цепочку на второй источник.
+      store.failures['$trackId|yandex'] = SourceFailReason.remoteThrottled;
+      soundcloud.result = readyUrl(SourceId.soundcloud);
+      final throttled = await run();
+      expect(throttled.isOk, isFalse);
+      expect(soundcloud.resolveCalls, 0);
+    },
+  );
+
+  test(
+    'BUG-16: clearMemoryCache и bypassCache не дают старому _inFlight затереть новый запрос',
+    () async {
+      final gate1 = Completer<StreamResult>();
+      var call = 0;
+      final slowSource = _QueuedSource(SourceId.yandex, () {
+        call++;
+        if (call == 1) return gate1.future;
+        return Future.value(readyUrl(SourceId.yandex));
+      });
+      final localResolver = StreamResolver(
+        registry: SourceRegistry([slowSource]),
+        store: store,
+      );
+
+      final f1 = localResolver.resolve(
+        localTrackId: trackId,
+        variants: [variant(SourceId.yandex)],
+      );
+      await Future<void>.delayed(Duration.zero);
+      localResolver.clearMemoryCache();
+      final f2 = localResolver.resolve(
+        localTrackId: trackId,
+        variants: [variant(SourceId.yandex)],
+      );
+
+      gate1.complete(readyUrl(SourceId.yandex));
+      await Future.wait([f1, f2]);
+      expect(slowSource.resolveCalls, 2);
+      // Старый завершившийся запрос из прошлой эпохи не должен попасть в _lru/store.
+      expect(store.putCalls, 1);
+
+      // bypassCache не удаляет параллельный non-bypass запрос из _inFlight.
+      final gateA = Completer<StreamResult>();
+      final gateB = Completer<StreamResult>();
+      var seq = 0;
+      final parallelSource = _QueuedSource(SourceId.yandex, () {
+        seq++;
+        if (seq == 1) return gateA.future;
+        return gateB.future;
+      });
+      final store2 = FakeStore();
+      final r2 = StreamResolver(
+        registry: SourceRegistry([parallelSource]),
+        store: store2,
+      );
+      final reqA = r2.resolve(
+        localTrackId: trackId,
+        variants: [variant(SourceId.yandex)],
+      );
+      await Future<void>.delayed(Duration.zero);
+      final reqBypass = r2.resolve(
+        localTrackId: trackId,
+        variants: [variant(SourceId.yandex)],
+        bypassCache: true,
+      );
+      gateB.complete(readyUrl(SourceId.yandex));
+      await reqBypass;
+      // _inFlight от reqA всё ещё активен — третий обычный вызов должен переиспользовать reqA.
+      final reqJoinA = r2.resolve(
+        localTrackId: trackId,
+        variants: [variant(SourceId.yandex)],
+      );
+      gateA.complete(readyUrl(SourceId.yandex));
+      await Future.wait([reqA, reqJoinA]);
+      expect(parallelSource.resolveCalls, 2);
+    },
+  );
+}
+
+class _QueuedSource extends FakeSource {
+  _QueuedSource(super.id, this.next);
+
+  final Future<StreamResult> Function() next;
+
+  @override
+  Future<StreamResult> resolveStream(
+    SourceTrack track, {
+    Quality preferred = Quality.auto,
+  }) {
+    resolveCalls++;
+    return next();
+  }
 }

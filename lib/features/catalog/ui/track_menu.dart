@@ -15,6 +15,7 @@ import '../../../features/library/library_actions.dart';
 import '../../../features/library/playlist_create.dart';
 import '../../../l10n/app_localizations.dart';
 import '../../../router/routes.dart';
+import '../../../widgets/expandable_bottom_sheet.dart';
 import '../../../widgets/pressable.dart';
 import '../../../widgets/track_cover.dart';
 import 'track_details_sheet.dart';
@@ -160,7 +161,7 @@ Future<void> showTrackMenu(
                           await LibraryActions(services)
                               .setFeedback(localTrackId, liked == 1 ? 0 : 1);
                           await controller.refreshLikedState();
-                          ref.invalidate(collectionProvider);
+                          if (context.mounted) ref.invalidate(collectionProvider);
                           if (sheetContext.mounted) {
                             Navigator.of(sheetContext).pop();
                           }
@@ -182,7 +183,7 @@ Future<void> showTrackMenu(
                           await LibraryActions(services)
                               .setFeedback(localTrackId, liked == -1 ? 0 : -1);
                           await controller.refreshLikedState();
-                          ref.invalidate(collectionProvider);
+                          if (context.mounted) ref.invalidate(collectionProvider);
                           if (sheetContext.mounted) {
                             Navigator.of(sheetContext).pop();
                           }
@@ -439,90 +440,107 @@ Future<void> _showAddToPlaylist(
   ];
   if (!context.mounted) return;
 
+  final scheme = Theme.of(context).colorScheme;
   Widget section(String title) => Padding(
     padding: const EdgeInsets.fromLTRB(20, 12, 20, 4),
     child: Text(
       title,
-      style: Theme.of(context).textTheme.labelLarge
-          ?.copyWith(color: Theme.of(context).colorScheme.primary),
+      style: Theme.of(context).textTheme.labelLarge?.copyWith(
+        color: scheme.primary,
+      ),
     ),
   );
 
+  Widget playlistTile(
+    BuildContext sheetContext,
+    PlaylistOverview playlist, {
+    required IconData fallbackIcon,
+  }) {
+    final cover = playlist.coverUrl;
+    final hasCover = cover != null && cover.isNotEmpty;
+    return ListTile(
+      contentPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 2),
+      leading: hasCover
+          ? TrackCover(url: cover, size: 46, radius: 10)
+          : Container(
+              width: 46,
+              height: 46,
+              decoration: BoxDecoration(
+                color: scheme.surfaceContainerHighest,
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: Icon(fallbackIcon, color: scheme.onSurfaceVariant),
+            ),
+      title: Text(
+        playlist.title,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+      ),
+      subtitle: Text('${playlist.trackCount}'),
+      onTap: () => Navigator.of(
+        sheetContext,
+      ).pop((playlist: playlist, create: false)),
+    );
+  }
+
   final choice =
-      await showModalBottomSheet<({PlaylistOverview? playlist, bool create})>(
-        useRootNavigator: true,
+      await showExpandableBottomSheet<({PlaylistOverview? playlist, bool create})>(
         context: context,
-        showDragHandle: true,
-        isScrollControlled: true,
-        builder: (sheetContext) => SafeArea(
-          child: ConstrainedBox(
-            constraints: BoxConstraints(
-              maxHeight: MediaQuery.of(sheetContext).size.height * 0.7,
-            ),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
-                  child: Text(
-                    l.menuAddToPlaylist,
-                    style: Theme.of(context).textTheme.titleLarge,
-                  ),
-                ),
-                ListTile(
-                  leading: const Icon(Icons.add_rounded),
-                  title: Text(l.playlistCreate),
-                  onTap: () =>
-                      Navigator.of(sheetContext)
-                          .pop((playlist: null, create: true)),
-                ),
-                Flexible(
-                  child: ListView(
-                    shrinkWrap: true,
-                    children: [
-                      if (device.isNotEmpty) section(l.playlistTargetDevice),
-                      for (final playlist in device)
-                        ListTile(
-                          leading: const Icon(Icons.smartphone_rounded),
-                          title: Text(
-                            playlist.title,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                          subtitle: Text('${playlist.trackCount}'),
-                          onTap: () =>
-                              Navigator.of(sheetContext)
-                                  .pop((playlist: playlist, create: false)),
-                        ),
-                      if (yandexOwn.isNotEmpty) section(l.playlistTargetYandex),
-                      for (final playlist in yandexOwn)
-                        ListTile(
-                          leading: const Icon(Icons.queue_music_rounded),
-                          title: Text(
-                            playlist.title,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                          subtitle: Text('${playlist.trackCount}'),
-                          onTap: () =>
-                              Navigator.of(sheetContext)
-                                  .pop((playlist: playlist, create: false)),
-                        ),
-                      if (device.isEmpty && yandexOwn.isEmpty)
-                        Padding(
-                          padding: const EdgeInsets.fromLTRB(20, 8, 20, 20),
-                          child: Text(
-                            l.addToPlaylistEmpty,
-                            style: Theme.of(context).textTheme.bodySmall,
-                          ),
-                        ),
-                    ],
-                  ),
-                ),
-              ],
-            ),
+        headerBuilder: (sheetContext) => Align(
+          alignment: Alignment.centerLeft,
+          child: Text(
+            l.menuAddToPlaylist,
+            style: Theme.of(sheetContext).textTheme.titleLarge,
           ),
+        ),
+        bodyBuilder: (sheetContext, scroll) => ListView(
+          controller: scroll,
+          padding: EdgeInsets.only(
+            bottom: 12 + MediaQuery.viewPaddingOf(sheetContext).bottom,
+          ),
+          children: [
+            ListTile(
+              contentPadding: const EdgeInsets.symmetric(
+                horizontal: 20,
+                vertical: 2,
+              ),
+              leading: Container(
+                width: 46,
+                height: 46,
+                decoration: BoxDecoration(
+                  color: scheme.primaryContainer.withValues(alpha: 0.45),
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Icon(Icons.add_rounded, color: scheme.onPrimaryContainer),
+              ),
+              title: Text(l.playlistCreate),
+              onTap: () => Navigator.of(
+                sheetContext,
+              ).pop((playlist: null, create: true)),
+            ),
+            if (device.isNotEmpty) section(l.playlistTargetDevice),
+            for (final playlist in device)
+              playlistTile(
+                sheetContext,
+                playlist,
+                fallbackIcon: Icons.smartphone_rounded,
+              ),
+            if (yandexOwn.isNotEmpty) section(l.playlistTargetYandex),
+            for (final playlist in yandexOwn)
+              playlistTile(
+                sheetContext,
+                playlist,
+                fallbackIcon: Icons.queue_music_rounded,
+              ),
+            if (device.isEmpty && yandexOwn.isEmpty)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 8, 20, 20),
+                child: Text(
+                  l.addToPlaylistEmpty,
+                  style: Theme.of(sheetContext).textTheme.bodySmall,
+                ),
+              ),
+          ],
         ),
       );
   if (choice == null || !context.mounted) return;

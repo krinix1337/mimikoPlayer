@@ -26,23 +26,38 @@ class AuthDao {
     String? displayName,
     bool hasPlus = false,
     Map<String, Object?>? extra,
-  }) => _db
-      .into(_db.authTokens)
-      .insertOnConflictUpdate(
-        AuthTokensCompanion.insert(
-          provider: provider,
-          accessToken: accessToken,
-          refreshToken: Value(refreshToken),
-          tokenType: Value(tokenType),
-          expiresAt: Value(expiresAtEpochMs),
-          uid: Value(uid),
-          login: Value(login),
-          displayName: Value(displayName),
-          hasPlus: Value(hasPlus),
-          extraJson: Value(extra == null ? null : jsonEncode(extra)),
-          updatedAt: Value(DateTime.now()),
-        ),
-      );
+    bool clearExtra = false,
+  }) => _db.into(_db.authTokens).insert(
+    AuthTokensCompanion.insert(
+      provider: provider,
+      accessToken: accessToken,
+      refreshToken: Value(refreshToken),
+      tokenType: Value(tokenType),
+      expiresAt: Value(expiresAtEpochMs),
+      uid: Value(uid),
+      login: Value(login),
+      displayName: Value(displayName),
+      hasPlus: Value(hasPlus),
+      extraJson: Value(extra == null ? null : jsonEncode(extra)),
+      updatedAt: Value(DateTime.now()),
+    ),
+    onConflict: DoUpdate(
+      (old) => AuthTokensCompanion(
+        accessToken: Value(accessToken),
+        refreshToken: Value(refreshToken),
+        tokenType: Value(tokenType),
+        expiresAt: Value(expiresAtEpochMs),
+        uid: Value(uid),
+        login: Value(login),
+        displayName: Value(displayName),
+        hasPlus: Value(hasPlus),
+        extraJson: clearExtra
+            ? const Value(null)
+            : (extra == null ? const Value.absent() : Value(jsonEncode(extra))),
+        updatedAt: Value(DateTime.now()),
+      ),
+    ),
+  );
 
   Future<void> clear(String provider) => (_db.delete(
     _db.authTokens,

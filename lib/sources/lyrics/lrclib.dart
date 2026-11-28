@@ -125,7 +125,12 @@ class LrcLib {
         '/search',
         queryParameters: {'track_name': title, 'artist_name': artist},
       );
-      return pickSearchResult(response.data, duration);
+      return pickSearchResult(
+        response.data,
+        duration,
+        title: title,
+        artist: artist,
+      );
     } on Object {
       return const Lyrics(lines: [], synced: false);
     }
@@ -133,14 +138,38 @@ class LrcLib {
 
   /// Выбирает ближайший по длительности вариант с таймкодами (допуск 5 с).
   /// Без близкой длительности лучше не красить строки по чужим таймингам.
-  static Lyrics pickSearchResult(Object? data, Duration duration) {
+  static Lyrics pickSearchResult(
+    Object? data,
+    Duration duration, {
+    String? title,
+    String? artist,
+  }) {
     if (data is! List) return const Lyrics(lines: [], synced: false);
+    final wantedTitle = _normMatch(title ?? '');
+    final wantedArtist = _normMatch(artist ?? '');
     Map? best;
     var bestDelta = 1 << 30;
     for (final item in data) {
       if (item is! Map) continue;
+      if (item['instrumental'] == true) continue;
       final synced = item['syncedLyrics'];
       if (synced is! String || synced.trim().isEmpty) continue;
+      if (wantedTitle.isNotEmpty) {
+        final itemTitle = _normMatch('${item['trackName'] ?? item['name'] ?? ''}');
+        if (itemTitle.isNotEmpty &&
+            !itemTitle.contains(wantedTitle) &&
+            !wantedTitle.contains(itemTitle)) {
+          continue;
+        }
+      }
+      if (wantedArtist.isNotEmpty) {
+        final itemArtist = _normMatch('${item['artistName'] ?? ''}');
+        if (itemArtist.isNotEmpty &&
+            !itemArtist.contains(wantedArtist) &&
+            !wantedArtist.contains(itemArtist)) {
+          continue;
+        }
+      }
       final raw = item['duration'];
       final seconds = raw is num ? raw.round() : int.tryParse('$raw');
       if (seconds == null) continue;
@@ -152,6 +181,12 @@ class LrcLib {
     return best == null ? const Lyrics(lines: [], synced: false) : parse(best);
   }
 
+  static String _normMatch(String value) => value
+      .toLowerCase()
+      .replaceAll('ё', 'е')
+      .replaceAll(RegExp(r'\(.*?\)|\[.*?\]'), '')
+      .replaceAll(RegExp(r'[^\p{L}\p{N}]+', unicode: true), '');
+
   /// Разбор вынесен отдельно: живого ответа может ещё не быть, а формат LRC
   /// проверяется тестом.
   static Lyrics parse(Object? data) {
@@ -161,20 +196,28 @@ class LrcLib {
 
     if (syncedText is String && syncedText.trim().isNotEmpty) {
       final raw = _stampedLines(syncedText);
-      final lines = <LyricLine>[];
-      for (var i = 0; i < raw.length; i++) {
-        final start = raw[i].start;
-        final next = i + 1 < raw.length ? raw[i + 1].start : null;
-        if (raw[i].text.isEmpty) continue;
-        lines.add(
-          LyricLine(
-            start: start,
-            end: next ?? start + _fallbackLine,
-            text: raw[i].text,
-          ),
-        );
-      }
-      if (lines.isNotEmpty) {
+      final lastNonEmpty = raw.lastIndexWhere((entry) => entry.text.isNotEmpty);
+      if (lastNonEmpty >= 0) {
+        final lines = <LyricLine>[];
+        for (var i = 0; i <= lastNonEmpty; i++) {
+          final start = raw[i].start;
+          Duration? nextDifferent;
+          for (var j = i + 1; j < raw.length; j++) {
+            if (raw[j].start > start) {
+              nextDifferent = raw[j].start;
+              break;
+            }
+          }
+          // Пустая строка внутри текста сохраняется как инструментальная пауза,
+          // иначе следующая строка начинает светиться слишком рано.
+          lines.add(
+            LyricLine(
+              start: start,
+              end: nextDifferent ?? start + _fallbackLine,
+              text: raw[i].text,
+            ),
+          );
+        }
         return Lyrics(lines: lines, synced: true, plain: plainText);
       }
     }
@@ -206,10 +249,28 @@ class LrcLib {
       if (line.isEmpty) continue;
       final stamps = _stamp.allMatches(line).toList();
       if (stamps.isEmpty) continue;
-      // Одна строка может нести несколько меток подряд: [00:10.00][00:40.00]текст.
-      final text = line.substring(stamps.last.end).trim();
-      for (final stamp in stamps) {
-        result.add((start: _durationOf(stamp), text: text));
+      var hasTextBetween = false;
+      for (var i = 0; i + 1 < stamps.length; i++) {
+        if (line.substring(stamps[i].end, stamps[i + 1].start).trim().isNotEmpty) {
+          hasTextBetween = true;
+          break;
+        }
+      }
+      if (!hasTextBetween) {
+        // Одна строка с несколькими префиксными метками: [00:10.00][00:40.00]текст.
+        final text = line.substring(stamps.last.end).trim();
+        for (final stamp in stamps) {
+          result.add((start: _durationOf(stamp), text: text));
+        }
+      } else {
+        // Встроенные или закрывающие метки: [00:10.00]текст[00:12.50].
+        final cleaned = line.replaceAll(_stamp, ' ').replaceAll(RegExp(r'\s+'), ' ').trim();
+        if (cleaned.isNotEmpty) {
+          result.add((start: _durationOf(stamps.first), text: cleaned));
+        }
+        if (line.substring(stamps.last.end).trim().isEmpty) {
+          result.add((start: _durationOf(stamps.last), text: ''));
+        }
       }
     }
     result.sort((a, b) => a.start.compareTo(b.start));

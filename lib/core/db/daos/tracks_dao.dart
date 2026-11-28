@@ -70,7 +70,7 @@ class TracksDao {
       final poisoned =
           _isShortRefJson(existing.remoteJson) && track.title.trim().isNotEmpty;
       if (!poisoned) {
-        await _touch(existing.localTrackId, source);
+        await _touch(existing.localTrackId);
         await _fillMissingMetadata(existing.localTrackId, track);
         return IngestResult(existing.localTrackId, MatchTier.exactRemote);
       }
@@ -128,7 +128,58 @@ class TracksDao {
     final fillSource =
         row.metadataSource == SourceId.local.wire &&
         track.ref.source != SourceId.local;
-    if (fillTitle || fillCover || fillDuration || fillExplicit || fillSource) {
+
+    final existingArtists = await artistNamesOf(localTrackId);
+    _Artists? insertedArtists;
+    if (existingArtists.isEmpty && track.artists.isNotEmpty) {
+      insertedArtists = await _upsertArtists(track);
+      await _db.batch((batch) {
+        for (var i = 0; i < insertedArtists!.ids.length; i++) {
+          batch.insert(
+            _db.trackArtists,
+            TrackArtistsCompanion.insert(
+              trackId: localTrackId,
+              artistId: insertedArtists.ids[i],
+              position: Value(i),
+            ),
+            onConflict: DoUpdate(
+              (_) => TrackArtistsCompanion(position: Value(i)),
+            ),
+          );
+        }
+      });
+    }
+
+    final fillMainArtist =
+        row.mainArtistId == null && insertedArtists?.mainId != null;
+    final nextAlbumId = row.albumId == null ? await _upsertAlbum(track) : null;
+    final updatedArtists = existingArtists.isNotEmpty
+        ? existingArtists
+        : track.artists;
+    final nextFingerprint =
+        (fillTitle ||
+            fillDuration ||
+            (existingArtists.isEmpty && updatedArtists.isNotEmpty))
+        ? trackFingerprint(
+            SourceTrack(
+              ref: track.ref,
+              title: fillTitle ? track.title : row.title,
+              artists: updatedArtists,
+              duration: fillDuration
+                  ? track.duration
+                  : Duration(seconds: row.durationSec),
+            ),
+          )
+        : null;
+
+    if (fillTitle ||
+        fillCover ||
+        fillDuration ||
+        fillExplicit ||
+        fillSource ||
+        fillMainArtist ||
+        nextAlbumId != null ||
+        nextFingerprint != null) {
       await (_db.update(
         _db.tracks,
       )..where((t) => t.id.equals(localTrackId))).write(
@@ -145,28 +196,19 @@ class TracksDao {
           metadataSource: fillSource
               ? Value(track.ref.source.wire)
               : const Value.absent(),
+          mainArtistId: fillMainArtist
+              ? Value(insertedArtists!.mainId)
+              : const Value.absent(),
+          albumId: nextAlbumId != null
+              ? Value(nextAlbumId)
+              : const Value.absent(),
+          fingerprint: nextFingerprint != null
+              ? Value(nextFingerprint)
+              : const Value.absent(),
           updatedAt: Value(DateTime.now()),
         ),
       );
     }
-
-    if ((await artistNamesOf(localTrackId)).isNotEmpty) return;
-    final artists = await _upsertArtists(track);
-    await _db.batch((batch) {
-      for (var i = 0; i < artists.ids.length; i++) {
-        batch.insert(
-          _db.trackArtists,
-          TrackArtistsCompanion.insert(
-            trackId: localTrackId,
-            artistId: artists.ids[i],
-            position: Value(i),
-          ),
-          onConflict: DoUpdate(
-            (_) => TrackArtistsCompanion(position: Value(i)),
-          ),
-        );
-      }
-    });
   }
 
   Future<IngestResult> _create(SourceTrack track, String fingerprint) async {
@@ -361,10 +403,19 @@ class TracksDao {
   }
 
   /// Удалённый id альбома из связки с источником — для перехода на альбом.
-  Future<String?> albumRemoteIdOf(String trackId) async {
+  Future<String?> albumRemoteIdOf(
+    String trackId, {
+    SourceId source = SourceId.yandex,
+  }) async {
     final mapping =
         await (_db.select(_db.remoteIdMappings)
-              ..where((t) => t.localTrackId.equals(trackId))
+              ..where(
+                (t) =>
+                    t.localTrackId.equals(trackId) &
+                    t.source.equals(source.wire) &
+                    t.albumRemoteId.isNotNull() &
+                    t.albumRemoteId.equals('').not(),
+              )
               ..limit(1))
             .getSingleOrNull();
     return mapping?.albumRemoteId;
@@ -434,12 +485,9 @@ class TracksDao {
     }
   }
 
-  Future<void> _touch(String localTrackId, SourceId source) =>
+  Future<void> _touch(String localTrackId) =>
       (_db.update(_db.tracks)..where((t) => t.id.equals(localTrackId))).write(
-        TracksCompanion(
-          lastSeenAt: Value(DateTime.now()),
-          metadataSource: Value(source.wire),
-        ),
+        TracksCompanion(lastSeenAt: Value(DateTime.now())),
       );
 
   Future<void> _attachMapping(
@@ -473,50 +521,106 @@ class TracksDao {
     for (var i = 0; i < track.artists.length; i++) {
       final name = track.artists[i];
       final nameNorm = normalizeArtist(name);
-      final remoteArtistId = i < track.artistIds.length
-          ? track.artistIds[i]
-          : null;
+      final rawRemoteId = i < track.artistIds.length
+          ? track.artistIds[i].trim()
+          : '';
+      final remoteArtistId = rawRemoteId.isEmpty ? null : rawRemoteId;
       final cover = i < track.artistCovers.length
           ? track.artistCovers[i]
           : null;
 
-      final existing =
-          await (_db.select(_db.artists)
-                ..where((t) => t.nameNorm.equals(nameNorm))
-                ..limit(1))
-              .getSingleOrNull();
+      if (remoteArtistId != null) {
+        final bySource =
+            await (_db.select(_db.artists)
+                  ..where(
+                    (t) =>
+                        t.source.equals(source.wire) &
+                        t.remoteArtistId.equals(remoteArtistId),
+                  )
+                  ..limit(1))
+                .getSingleOrNull();
+        if (bySource != null) {
+          final updateName =
+              name.trim().isNotEmpty &&
+              (bySource.name != name || bySource.nameNorm != nameNorm);
+          final nextCover = bySource.coverUrl == null && cover != null
+              ? cover
+              : null;
+          if (updateName || nextCover != null) {
+            await (_db.update(
+              _db.artists,
+            )..where((t) => t.id.equals(bySource.id))).write(
+              ArtistsCompanion(
+                name: updateName ? Value(name) : const Value.absent(),
+                nameNorm: updateName ? Value(nameNorm) : const Value.absent(),
+                coverUrl: nextCover == null
+                    ? const Value.absent()
+                    : Value(nextCover),
+                updatedAt: Value(DateTime.now()),
+              ),
+            );
+          }
+          ids.add(bySource.id);
+          continue;
+        }
+      }
 
-      if (existing != null) {
-        // У артиста из локального тега удалённого id нет, и на все такие
-        // записи он был бы пустой строкой — второй же артист того же
-        // источника падал на уникальном индексе artists_by_source.
-        // Поэтому без id держим суррогат, а когда id наконец приходит —
-        // дописываем его в ту же строку.
-        final nextRemote =
-            remoteArtistId != null && existing.remoteArtistId != remoteArtistId
-            ? remoteArtistId
-            : null;
-        final nextCover = existing.coverUrl == null && cover != null
-            ? cover
-            : null;
-        if (nextRemote != null || nextCover != null) {
+      final byNameCandidates = await (_db.select(
+        _db.artists,
+      )..where((t) => t.nameNorm.equals(nameNorm))).get();
+
+      if (remoteArtistId == null && byNameCandidates.isNotEmpty) {
+        final existing = byNameCandidates.first;
+        if (existing.coverUrl == null && cover != null) {
           await (_db.update(
             _db.artists,
           )..where((t) => t.id.equals(existing.id))).write(
-            ArtistsCompanion(
-              remoteArtistId: nextRemote == null
-                  ? const Value.absent()
-                  : Value(nextRemote),
-              coverUrl: nextCover == null
-                  ? const Value.absent()
-                  : Value(nextCover),
-            ),
+            ArtistsCompanion(coverUrl: Value(cover)),
           );
         }
         ids.add(existing.id);
         continue;
       }
 
+      if (remoteArtistId != null) {
+        final surrogate =
+            byNameCandidates
+                .where(
+                  (a) =>
+                      a.source == source.wire &&
+                      a.remoteArtistId.startsWith('name:'),
+                )
+                .firstOrNull ??
+            byNameCandidates
+                .where((a) => a.remoteArtistId.startsWith('name:'))
+                .firstOrNull;
+        if (surrogate != null) {
+          final updateName =
+              name.trim().isNotEmpty &&
+              (surrogate.name != name || surrogate.nameNorm != nameNorm);
+          final nextCover = surrogate.coverUrl == null && cover != null
+              ? cover
+              : null;
+          await (_db.update(
+            _db.artists,
+          )..where((t) => t.id.equals(surrogate.id))).write(
+            ArtistsCompanion(
+              source: Value(source.wire),
+              remoteArtistId: Value(remoteArtistId),
+              name: updateName ? Value(name) : const Value.absent(),
+              nameNorm: updateName ? Value(nameNorm) : const Value.absent(),
+              coverUrl: nextCover == null
+                  ? const Value.absent()
+                  : Value(nextCover),
+              updatedAt: Value(DateTime.now()),
+            ),
+          );
+          ids.add(surrogate.id);
+          continue;
+        }
+      }
+
+      final fallbackRemoteId = remoteArtistId ?? 'name:$nameNorm';
       final id = await _db
           .into(_db.artists)
           .insert(
@@ -525,7 +629,7 @@ class TracksDao {
               nameNorm: nameNorm,
               coverUrl: Value(cover),
               source: source.wire,
-              remoteArtistId: remoteArtistId ?? 'name:$nameNorm',
+              remoteArtistId: fallbackRemoteId,
               updatedAt: Value(DateTime.now()),
             ),
           );
@@ -536,16 +640,19 @@ class TracksDao {
   }
 
   Future<int?> _upsertAlbum(SourceTrack track) async {
-    final title = track.album;
+    final title = track.album?.trim();
     if (title == null || title.isEmpty) return null;
 
+    final sourceWire = track.ref.source.wire;
+    final remoteId = track.albumRemoteId;
+    final key = remoteId ?? 'title:${title.toLowerCase()}';
     final existing =
         await (_db.select(_db.albums)
-              ..where((t) => t.source.equals(track.ref.source.wire))
+              ..where((t) => t.source.equals(sourceWire))
               ..where(
-                (t) => track.albumRemoteId == null
-                    ? t.title.equals(title)
-                    : t.remoteAlbumId.equals(track.albumRemoteId!),
+                (t) => remoteId == null
+                    ? t.remoteAlbumId.equals(key) | t.title.equals(title)
+                    : t.remoteAlbumId.equals(remoteId),
               )
               ..limit(1))
             .getSingleOrNull();
@@ -557,8 +664,8 @@ class TracksDao {
           AlbumsCompanion.insert(
             title: title,
             coverUrl: Value(track.coverUrl),
-            source: track.ref.source.wire,
-            remoteAlbumId: track.albumRemoteId ?? '',
+            source: sourceWire,
+            remoteAlbumId: key,
             artistIdsCsv: Value(track.artistIds.join(',')),
             updatedAt: Value(DateTime.now()),
           ),

@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:ui' show IsolateNameServer;
 
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
@@ -84,7 +85,12 @@ class DownloadService {
       if (target is! StreamUrl) {
         throw const DownloadSkipException('Трек уже лежит в телефоне');
       }
+      final partKey =
+          '${localTrackId}_${playback.usedSource.wire}_${playback.quality.wire}';
       try {
+        // Если сохранён `.part` от другого источника или качества — удаляем,
+        // чтобы Range-докачка не склеила несовместимые потоки.
+        await _cleanupOtherParts(dir, localTrackId, keepPartKey: partKey);
         // SoundCloud чаще всего отдаёт HLS: сегменты склеиваются в один файл.
         final fetch = _isHls(null, target.url) ? fetchHls : fetchResumable;
         final audio = await fetch(
@@ -92,6 +98,7 @@ class DownloadService {
           headers: target.headers,
           dir: dir,
           localTrackId: localTrackId,
+          partKey: partKey,
           cancelToken: cancelToken,
           onBytes: (received, total) {
             onBytes?.call(received, total);
@@ -152,8 +159,25 @@ class DownloadService {
           continue;
         }
         if (code == 404) {
+          await _services.db.streamsDao.removeDownload(localTrackId);
           throw const DownloadSkipException('Источник отдал 404');
         }
+        await _services.db.streamsDao.markDownloadFailed(
+          localTrackId,
+          '$error',
+        );
+        rethrow;
+      } on DownloadPausedException {
+        // Не оставляем строку `downloaded_files` в `downloading` после паузы.
+        await _services.db.streamsDao.removeDownload(localTrackId);
+        rethrow;
+      } on DownloadLimitException {
+        await _services.db.streamsDao.removeDownload(localTrackId);
+        rethrow;
+      } on DownloadSkipException {
+        await _services.db.streamsDao.removeDownload(localTrackId);
+        rethrow;
+      } on Object catch (error) {
         await _services.db.streamsDao.markDownloadFailed(
           localTrackId,
           '$error',
@@ -193,6 +217,7 @@ class DownloadService {
     Map<String, String> headers = const {},
     required Directory dir,
     required String localTrackId,
+    String? partKey,
     CancelToken? cancelToken,
     void Function(int received, int? total)? onBytes,
     Future<bool> Function(int extraBytes)? fitsInLimit,
@@ -247,7 +272,8 @@ class DownloadService {
     await onStarted?.call(codec, null, 0);
     onLog?.call(codec, null, 0);
 
-    final temp = File(p.join(dir.path, '$localTrackId.part'));
+    final partName = partKey ?? localTrackId;
+    final temp = File(p.join(dir.path, '$partName.part'));
     await _delete(temp);
     final sink = temp.openWrite();
     var received = 0;
@@ -259,7 +285,7 @@ class DownloadService {
         }
         final response = await get<List<int>>(part, ResponseType.bytes);
         final bytes = response.data ?? const <int>[];
-        if (fitsInLimit != null && !await fitsInLimit(bytes.length)) {
+        if (fitsInLimit != null && !await fitsInLimit(received + bytes.length)) {
           throw const DownloadLimitException();
         }
         sink.add(bytes);
@@ -292,6 +318,7 @@ class DownloadService {
     Map<String, String> headers = const {},
     required Directory dir,
     required String localTrackId,
+    String? partKey,
     CancelToken? cancelToken,
     void Function(int received, int? total)? onBytes,
     Future<bool> Function(int extraBytes)? fitsInLimit,
@@ -300,19 +327,36 @@ class DownloadService {
     void Function(String codec, int? total, int offset)? onLog,
     Dio? dio,
   }) async {
+    if (cancelToken?.isCancelled == true) {
+      throw const DownloadPausedException();
+    }
     final client = dio ?? _dio;
-    final temp = File(p.join(dir.path, '$localTrackId.part'));
+    final partName = partKey ?? localTrackId;
+    final temp = File(p.join(dir.path, '$partName.part'));
     var offset = await temp.exists() ? await temp.length() : 0;
     final requestHeaders = {
       ...headers,
       if (offset > 0) 'Range': 'bytes=$offset-',
     };
 
+    final requestToken = CancelToken();
+    if (cancelToken != null) {
+      unawaited(
+        cancelToken.whenCancel.then((reason) {
+          if (!requestToken.isCancelled) requestToken.cancel(reason);
+        }),
+      );
+    }
+
+    void abortStream([String reason = 'abort']) {
+      if (!requestToken.isCancelled) requestToken.cancel(reason);
+    }
+
     final Response<ResponseBody> response;
     try {
       response = await client.get<ResponseBody>(
         '$url',
-        cancelToken: cancelToken,
+        cancelToken: requestToken,
         options: Options(
           headers: requestHeaders,
           responseType: ResponseType.stream,
@@ -334,8 +378,22 @@ class DownloadService {
         .first
         .trim();
     if (_isHls(mime, url)) {
+      abortStream('hls');
       await _delete(temp);
-      throw const DownloadSkipException(hlsSkipReason);
+      return fetchHls(
+        url: url,
+        headers: headers,
+        dir: dir,
+        localTrackId: localTrackId,
+        partKey: partKey,
+        cancelToken: cancelToken,
+        onBytes: onBytes,
+        fitsInLimit: fitsInLimit,
+        stillAllowed: stillAllowed,
+        onStarted: onStarted,
+        onLog: onLog,
+        dio: client,
+      );
     }
 
     final codec = _extensionFor(mime, url);
@@ -352,6 +410,7 @@ class DownloadService {
     } else if (status == 206) {
       final start = _rangeStart(response.headers.value('content-range'));
       if (start != null && start != offset) {
+        abortStream('range-mismatch');
         await _delete(temp);
         throw const DownloadException('Источник вернул не тот диапазон');
       }
@@ -362,6 +421,7 @@ class DownloadService {
     if (fitsInLimit != null && total != null) {
       final extra = total - offset;
       if (extra > 0 && !await fitsInLimit(extra)) {
+        abortStream('limit');
         // `.part` оставляем: место может освободиться, и трек докачается с того
         // же обрыва, а не начнётся заново.
         throw const DownloadLimitException();
@@ -437,12 +497,31 @@ class DownloadService {
       if (await part.exists()) await part.delete();
     }
     final dir = await _downloadDir();
-    final temp = File(p.join(dir.path, '$localTrackId.part'));
-    if (await temp.exists()) await temp.delete();
+    await _cleanupOtherParts(dir, localTrackId);
     final cover = File(p.join(dir.path, 'covers', '$localTrackId.jpg'));
     if (await cover.exists()) await cover.delete();
     await OfflineLyrics.delete(localTrackId);
     await _services.db.streamsDao.removeDownload(localTrackId);
+  }
+
+  static Future<void> _cleanupOtherParts(
+    Directory dir,
+    String localTrackId, {
+    String? keepPartKey,
+  }) async {
+    if (!await dir.exists()) return;
+    final keepName = keepPartKey == null ? null : '$keepPartKey.part';
+    final prefixWithSep = '${localTrackId}_';
+    final exactLegacy = '$localTrackId.part';
+    await for (final entity in dir.list()) {
+      if (entity is! File) continue;
+      final name = p.basename(entity.path);
+      if (!name.endsWith('.part')) continue;
+      if (name == keepName) continue;
+      if (name == exactLegacy || name.startsWith(prefixWithSep)) {
+        await _delete(entity);
+      }
+    }
   }
 
   /// Текст сохраняем вместе с треком. Его может не быть вовсе, и тогда
@@ -531,7 +610,8 @@ class DownloadService {
   }
 
   static String _extensionFor(String? mime, Uri url) {
-    final byMime = switch (mime) {
+    final normalizedMime = mime?.toLowerCase();
+    final byMime = switch (normalizedMime) {
       'audio/mpeg' || 'audio/mp3' => 'mp3',
       'audio/mp4' || 'audio/aac' || 'audio/x-m4a' => 'm4a',
       'audio/webm' => 'webm',
@@ -627,32 +707,59 @@ final class DownloadStatus {
 class DownloadController extends Notifier<Map<String, DownloadStatus>> {
   final Map<String, CancelToken> _active = {};
   final Map<String, DownloadOrigin> _activeOrigin = {};
+  final Map<String, Future<void>> _activeFutures = {};
 
   /// Id треков, чью автозагрузку вытеснила ручная: им возвращаем очередь.
   final Set<String> _preempted = {};
+
+  /// Id треков, отменённых ради удаления: catch не должен писать paused/failed.
+  final Set<String> _removed = {};
   final Map<String, DateTime> _lastProgressWrite = {};
 
   /// Какие очереди сейчас крутятся. Ручная и авто раньше делили один флаг:
   /// «Скачать всё» во время автозагрузки молча не стартовало вовсе.
   final Set<DownloadOrigin> _pumping = {};
 
+  bool _disposed = false;
+  int _queueEpoch = 0;
+
   @override
-  Map<String, DownloadStatus> build() => const {};
+  Map<String, DownloadStatus> build() {
+    _disposed = false;
+    ref.onDispose(() {
+      _disposed = true;
+      _queueEpoch++;
+      for (final token in _active.values) {
+        if (!token.isCancelled) token.cancel('disposed');
+      }
+      _active.clear();
+      _activeOrigin.clear();
+      _preempted.clear();
+      _removed.clear();
+    });
+    return const {};
+  }
 
   Future<void> start(
     String localTrackId, {
     DownloadOrigin origin = DownloadOrigin.manual,
     Quality? quality,
     bool checkFreeSpace = true,
+    bool checkNetwork = true,
+    bool continueAfter = true,
   }) async {
+    if (_disposed) return;
     if (state[localTrackId]?.phase == DownloadPhase.downloading) return;
-    final dao = _dao;
+    final startEpoch = _queueEpoch;
+    final services = ref.read(appServicesProvider);
+    final dao = services.db.downloadsDao;
     final enqueued = await dao.enqueue(
       localTrackId,
       origin: origin,
       quality: quality?.wire,
       retryExcluded: origin == DownloadOrigin.manual,
     );
+    if (_disposed) return;
     if (enqueued == DownloadEnqueueResult.alreadyDownloaded) {
       _set(
         localTrackId,
@@ -667,6 +774,7 @@ class DownloadController extends Notifier<Map<String, DownloadStatus>> {
     }
 
     if (!await _hasRoomFor(extraBytes: 0, checkFreeSpace: checkFreeSpace)) {
+      if (_disposed) return;
       await dao.pause(localTrackId, reason: limitPauseReason);
       _set(
         localTrackId,
@@ -678,6 +786,7 @@ class DownloadController extends Notifier<Map<String, DownloadStatus>> {
       _invalidate(localTrackId);
       throw const DownloadException(limitPauseReason);
     }
+    if (_disposed) return;
 
     if (origin == DownloadOrigin.auto && _active.isNotEmpty) {
       // Одна загрузка за раз: ручная важнее, авто подождёт своей очереди.
@@ -693,15 +802,16 @@ class DownloadController extends Notifier<Map<String, DownloadStatus>> {
     }
 
     final task = await dao.claim(localTrackId);
+    if (_disposed) return;
     if (task == null) {
       // Либо трек уже забрал другой изолят, либо файл успели докачать.
       final current = await dao.byId(localTrackId);
+      if (_disposed) return;
       if (current == null) {
-        final path = await ref
-            .read(appServicesProvider)
-            .db
-            .streamsDao
-            .downloadedFilePath(localTrackId);
+        final path = await services.db.streamsDao.downloadedFilePath(
+          localTrackId,
+        );
+        if (_disposed) return;
         if (path != null) {
           _set(
             localTrackId,
@@ -725,117 +835,140 @@ class DownloadController extends Notifier<Map<String, DownloadStatus>> {
       DownloadStatus(phase: DownloadPhase.downloading, progress: stored),
     );
 
-    final service = DownloadService(ref.read(appServicesProvider));
+    final service = DownloadService(services);
     final wifiGated =
         origin == DownloadOrigin.auto &&
+        checkNetwork &&
         ref.read(prefsProvider).autoDownloadWifiOnly;
-    try {
-      await service.download(
-        localTrackId,
-        origin: origin.name,
-        quality: quality,
-        cancelToken: token,
-        fitsInLimit: (extra) =>
-            _hasRoomFor(extraBytes: extra, checkFreeSpace: checkFreeSpace),
-        stillAllowed: wifiGated ? _autoNetworkAllowed : null,
-        onProgress: (progress) {
-          if (_active[localTrackId] != token) return;
+
+    final job = () async {
+      try {
+        await service.download(
+          localTrackId,
+          origin: origin.name,
+          quality: quality,
+          cancelToken: token,
+          fitsInLimit: (extra) =>
+              _hasRoomFor(extraBytes: extra, checkFreeSpace: checkFreeSpace),
+          stillAllowed: wifiGated ? _autoNetworkAllowed : null,
+          onProgress: (progress) {
+            if (_disposed || _active[localTrackId] != token) return;
+            _set(
+              localTrackId,
+              DownloadStatus(
+                phase: DownloadPhase.downloading,
+                progress: progress,
+              ),
+            );
+          },
+          onBytes: (received, total) =>
+              _writeProgress(localTrackId, received, total),
+        );
+        if (_disposed || _removed.contains(localTrackId)) return;
+        await dao.remove(localTrackId);
+        if (_disposed) return;
+        _set(
+          localTrackId,
+          const DownloadStatus(phase: DownloadPhase.complete, progress: 1),
+        );
+        _invalidate(localTrackId);
+      } on DownloadLimitException {
+        if (_disposed || _removed.contains(localTrackId)) return;
+        await dao.pause(localTrackId, reason: limitPauseReason);
+        if (_disposed) return;
+        _set(
+          localTrackId,
+          const DownloadStatus(
+            phase: DownloadPhase.paused,
+            error: limitPauseReason,
+          ),
+        );
+        _invalidate(localTrackId);
+        throw const DownloadException(limitPauseReason);
+      } on DownloadSkipException catch (error) {
+        if (_disposed || _removed.contains(localTrackId)) return;
+        await dao.markSkipped(localTrackId, error.message);
+        if (_disposed) return;
+        _set(
+          localTrackId,
+          DownloadStatus(phase: DownloadPhase.skipped, error: error.message),
+        );
+        _invalidate(localTrackId);
+        rethrow;
+      } on DownloadPausedException {
+        if (_disposed || _removed.contains(localTrackId)) return;
+        if (_preempted.remove(localTrackId)) {
+          // Вытеснили ручной загрузкой: возвращаем в очередь, а не в «на паузе».
+          await dao.pause(localTrackId);
+          await dao.resume(localTrackId);
+          if (_disposed) return;
+          final next = Map<String, DownloadStatus>.of(state)
+            ..remove(localTrackId);
+          state = next;
+        } else {
+          await dao.pause(localTrackId);
+          if (_disposed) return;
           _set(
             localTrackId,
             DownloadStatus(
-              phase: DownloadPhase.downloading,
-              progress: progress,
+              phase: DownloadPhase.paused,
+              progress: state[localTrackId]?.progress,
             ),
           );
-        },
-        onBytes: (received, total) =>
-            _writeProgress(localTrackId, received, total),
-      );
-      await dao.remove(localTrackId);
-      _set(
-        localTrackId,
-        const DownloadStatus(phase: DownloadPhase.complete, progress: 1),
-      );
-      _invalidate(localTrackId);
-    } on DownloadLimitException {
-      await dao.pause(localTrackId, reason: limitPauseReason);
-      _set(
-        localTrackId,
-        const DownloadStatus(
-          phase: DownloadPhase.paused,
-          error: limitPauseReason,
-        ),
-      );
-      _invalidate(localTrackId);
-      throw const DownloadException(limitPauseReason);
-    } on DownloadSkipException catch (error) {
-      await dao.markSkipped(localTrackId, error.message);
-      _set(
-        localTrackId,
-        DownloadStatus(phase: DownloadPhase.skipped, error: error.message),
-      );
-      _invalidate(localTrackId);
-      rethrow;
-    } on DownloadPausedException {
-      if (_preempted.remove(localTrackId)) {
-        // Вытеснили ручной загрузкой: возвращаем в очередь, а не в «на паузе».
-        await dao.pause(localTrackId);
-        await dao.resume(localTrackId);
-        final next = Map<String, DownloadStatus>.of(state)
-          ..remove(localTrackId);
-        state = next;
-      } else {
-        await dao.pause(localTrackId);
+        }
+        _invalidate(localTrackId);
+      } on Object catch (error) {
+        if (_disposed || _removed.contains(localTrackId)) return;
+        final text = '$error';
+        final retry = text.contains('429')
+            ? const Duration(minutes: 30)
+            : const Duration(minutes: 5);
+        await dao.markFailed(
+          localTrackId,
+          error: text,
+          nextAttemptAt: DateTime.now().add(retry),
+        );
+        final after = await dao.byId(localTrackId);
+        final exhausted = (after?.attempts ?? 0) >= maxDownloadAttempts;
+        if (exhausted) {
+          await dao.markSkipped(
+            localTrackId,
+            'Не скачался за $maxDownloadAttempts попыток',
+          );
+        }
+        if (_disposed) return;
         _set(
           localTrackId,
           DownloadStatus(
-            phase: DownloadPhase.paused,
-            progress: state[localTrackId]?.progress,
+            phase: exhausted ? DownloadPhase.skipped : DownloadPhase.failed,
+            error: text,
           ),
         );
+        _invalidate(localTrackId);
+        rethrow;
+      } finally {
+        if (_active[localTrackId] == token) {
+          _active.remove(localTrackId);
+          _activeOrigin.remove(localTrackId);
+        }
+        _lastProgressWrite.remove(localTrackId);
+        if (continueAfter && !_disposed && _queueEpoch == startEpoch) {
+          unawaited(_continueManual().then((_) => _continueAuto()));
+        }
       }
-      _invalidate(localTrackId);
-    } on Object catch (error) {
-      final text = '$error';
-      final retry = text.contains('429')
-          ? const Duration(minutes: 30)
-          : const Duration(minutes: 5);
-      await dao.markFailed(
-        localTrackId,
-        error: text,
-        nextAttemptAt: DateTime.now().add(retry),
-      );
-      final after = await dao.byId(localTrackId);
-      final exhausted = (after?.attempts ?? 0) >= maxDownloadAttempts;
-      if (exhausted) {
-        await dao.markSkipped(
-          localTrackId,
-          'Не скачался за $maxDownloadAttempts попыток',
-        );
-      }
-      _set(
-        localTrackId,
-        DownloadStatus(
-          phase: exhausted ? DownloadPhase.skipped : DownloadPhase.failed,
-          error: text,
-        ),
-      );
-      _invalidate(localTrackId);
-      rethrow;
+    }();
+    _activeFutures[localTrackId] = job;
+    try {
+      await job;
     } finally {
-      if (_active[localTrackId] == token) {
-        _active.remove(localTrackId);
-        _activeOrigin.remove(localTrackId);
+      if (_activeFutures[localTrackId] == job) {
+        _activeFutures.remove(localTrackId);
       }
-      _lastProgressWrite.remove(localTrackId);
-      // Освободившийся слот забирает очередь автозагрузки — иначе она ждала бы
-      // следующего пинка до перезапуска.
-      unawaited(_continueManual().then((_) => _continueAuto()));
     }
   }
 
   Future<void> _continueAuto() async {
-    if (_pumping.isNotEmpty || _active.isNotEmpty) return;
+    if (_disposed || _pumping.isNotEmpty || _active.isNotEmpty) return;
     if (!ref.read(prefsProvider).autoDownloadLikes) return;
     try {
       await pumpAutoQueue();
@@ -847,7 +980,11 @@ class DownloadController extends Notifier<Map<String, DownloadStatus>> {
   /// Ручная очередь («Скачать всё»), прерванная одиночной загрузкой или
   /// автозагрузкой, продолжается, как только слот освободился.
   Future<void> _continueManual() async {
-    if (_pumping.contains(DownloadOrigin.manual) || _active.isNotEmpty) return;
+    if (_disposed ||
+        _pumping.contains(DownloadOrigin.manual) ||
+        _active.isNotEmpty) {
+      return;
+    }
     try {
       await _pump(origin: DownloadOrigin.manual);
     } on Object {
@@ -857,11 +994,13 @@ class DownloadController extends Notifier<Map<String, DownloadStatus>> {
 
   /// Пробные 20 или все лайки — в зависимости от подтверждения.
   Future<int> enqueueAutoLikes() async {
+    if (_disposed) return 0;
     final prefs = ref.read(prefsProvider);
     if (!prefs.autoDownloadLikes) return 0;
 
     final db = ref.read(appServicesProvider).db;
     final liked = await db.libraryDao.likedTrackIds();
+    if (_disposed) return 0;
     final selected = prefs.autoDownloadAllApproved
         ? liked
         : liked.take(20).toList();
@@ -872,6 +1011,7 @@ class DownloadController extends Notifier<Map<String, DownloadStatus>> {
         eligible.add(id);
       }
     }
+    if (_disposed) return 0;
     return _dao.enqueueAll(
       eligible,
       origin: DownloadOrigin.auto,
@@ -882,6 +1022,7 @@ class DownloadController extends Notifier<Map<String, DownloadStatus>> {
   /// Свежий лайк при включённой автозагрузке: одна задача и сразу в очередь,
   /// не дожидаясь следующего запуска. Дедуп делает `enqueue`.
   Future<void> trackLiked(String localTrackId) async {
+    if (_disposed) return;
     final prefs = ref.read(prefsProvider);
     if (!prefs.autoDownloadLikes) return;
     final queued = await _dao.enqueue(
@@ -889,34 +1030,70 @@ class DownloadController extends Notifier<Map<String, DownloadStatus>> {
       origin: DownloadOrigin.auto,
       quality: Quality.fromWire(prefs.autoDownloadQuality).wire,
     );
-    if (queued != DownloadEnqueueResult.queued) return;
+    if (_disposed || queued != DownloadEnqueueResult.queued) return;
     await scheduleAutoDownload(wifiOnly: prefs.autoDownloadWifiOnly);
+    if (_disposed) return;
     unawaited(pumpAutoQueue());
   }
 
   /// Вызывается после синхронизации лайков и при включении автозагрузки.
   Future<void> kickAutoDownloads() async {
+    if (_disposed) return;
     final prefs = ref.read(prefsProvider);
     if (!prefs.autoDownloadLikes) return;
     await enqueueAutoLikes();
+    if (_disposed) return;
     await scheduleAutoDownload(wifiOnly: prefs.autoDownloadWifiOnly);
+    if (_disposed) return;
     unawaited(pumpAutoQueue());
   }
 
+  /// Обновление настроек ограничений (Wi-Fi): перенастраиваем WorkManager и
+  /// при необходимости ставим активную автозагрузку на паузу либо запускаем ход.
+  Future<void> rescheduleAutoDownloads() async {
+    if (_disposed) return;
+    final prefs = ref.read(prefsProvider);
+    if (!prefs.autoDownloadLikes) {
+      await cancelAutoDownload();
+      return;
+    }
+    await scheduleAutoDownload(wifiOnly: prefs.autoDownloadWifiOnly);
+    if (_disposed) return;
+    if (prefs.autoDownloadWifiOnly && !await _autoNetworkAllowed()) {
+      for (final entry in _activeOrigin.entries.toList()) {
+        if (entry.value == DownloadOrigin.auto) {
+          await pause(entry.key);
+        }
+      }
+      return;
+    }
+    await _continueAuto();
+  }
+
   /// Старт приложения: подбираем задачи, застрявшие в `downloading` после
-  /// смерти процесса, и отдаём их очереди.
+  /// смерти процесса, не трогая активный фоновый воркер WorkManager.
   Future<void> recoverQueue() async {
-    final restored = await _dao.requeueStale();
+    if (_disposed) return;
+    final bgActive =
+        IsolateNameServer.lookupPortByName(autoWorkerPortName) != null;
+    final restored = await _dao.requeueStale(
+      excludeIds: _active.keys.toSet(),
+      includeAuto: !bgActive,
+    );
+    if (_disposed) return;
     if (restored > 0) {
       AppLogger.instance.info('загрузки: возвращено в очередь $restored');
       _invalidate(null);
     }
-    await _continueAuto();
+    if (!bgActive) {
+      await _continueAuto();
+    }
   }
 
   /// «Скачать всё» для лайков: очередь ручных загрузок. Пользователь нажал
   /// сам, поэтому Wi-Fi не ждём, но лимит места и один трек за раз остаются.
   Future<int> downloadAllLikes() async {
+    if (_disposed) return 0;
     final liked = await ref
         .read(appServicesProvider)
         .db
@@ -928,6 +1105,7 @@ class DownloadController extends Notifier<Map<String, DownloadStatus>> {
   /// Пакетная ручная загрузка из списка (лайки, плейлист): только треки с
   /// удалённым вариантом, без Wi-Fi-гейта, с тем же лимитом места.
   Future<int> downloadAllTracks(Iterable<String> localTrackIds) async {
+    if (_disposed) return 0;
     final services = ref.read(appServicesProvider);
     final eligible = <String>[];
     for (final id in localTrackIds) {
@@ -936,10 +1114,12 @@ class DownloadController extends Notifier<Map<String, DownloadStatus>> {
         eligible.add(id);
       }
     }
+    if (_disposed) return 0;
     final queued = await _dao.enqueueAll(
       eligible,
       origin: DownloadOrigin.manual,
     );
+    if (_disposed) return queued;
     unawaited(_pump(origin: DownloadOrigin.manual));
     return queued;
   }
@@ -960,12 +1140,15 @@ class DownloadController extends Notifier<Map<String, DownloadStatus>> {
     bool requireNetworkCheck = true,
     Duration? timeBudget,
   }) async {
+    if (_disposed) return;
     final auto = origin == DownloadOrigin.auto;
     if (!_pumping.add(origin)) return;
+    final pumpEpoch = _queueEpoch;
     var failures = 0;
     final startedAt = DateTime.now();
     try {
       while (true) {
+        if (_disposed || _queueEpoch != pumpEpoch) break;
         final prefs = ref.read(prefsProvider);
         if (auto && !prefs.autoDownloadLikes) break;
         if (timeBudget != null &&
@@ -973,17 +1156,23 @@ class DownloadController extends Notifier<Map<String, DownloadStatus>> {
           break;
         }
         if (auto && requireNetworkCheck && !await _autoNetworkAllowed()) break;
+        if (_disposed || _queueEpoch != pumpEpoch) break;
         if (_active.isNotEmpty) break;
         // Ручные загрузки важнее: авто уступает очередь.
         if (auto && _pumping.contains(DownloadOrigin.manual)) break;
         final task = await _dao.nextTask(origin: origin);
-        if (task == null) break;
+        if (_disposed || _queueEpoch != pumpEpoch || task == null) break;
+        final quality = task.quality != null
+            ? Quality.fromWire(task.quality!)
+            : (auto ? Quality.fromWire(prefs.autoDownloadQuality) : null);
         try {
           await start(
             task.localTrackId,
             origin: origin,
-            quality: auto ? Quality.fromWire(prefs.autoDownloadQuality) : null,
+            quality: quality,
             checkFreeSpace: auto ? requireNetworkCheck : true,
+            checkNetwork: auto ? requireNetworkCheck : true,
+            continueAfter: false,
           );
           failures = 0;
         } on DownloadException catch (error) {
@@ -996,6 +1185,7 @@ class DownloadController extends Notifier<Map<String, DownloadStatus>> {
           // Пропуск — не неудача: недоступных офлайн треков в лайках много,
           // из-за них очередь не должна вставать.
         } on Object {
+          if (_disposed) break;
           final after = await _dao.byId(task.localTrackId);
           if (after?.lastError?.contains('429') == true) break;
           failures++;
@@ -1005,20 +1195,31 @@ class DownloadController extends Notifier<Map<String, DownloadStatus>> {
       }
     } finally {
       _pumping.remove(origin);
-      if (!auto) unawaited(_continueAuto());
+      if (!auto && !_disposed && _queueEpoch == pumpEpoch) {
+        unawaited(_continueAuto());
+      }
     }
   }
 
   Future<bool> _autoNetworkAllowed() async {
+    if (_disposed) return false;
     if (!ref.read(prefsProvider).autoDownloadWifiOnly) return true;
     final status = await MimikoPlatform.networkStatus();
     return status.canAutoDownload;
   }
 
   Future<void> pause(String localTrackId) async {
+    if (_disposed) return;
+    _queueEpoch++;
     final token = _active[localTrackId];
+    final future = _activeFutures[localTrackId];
     if (token != null && !token.isCancelled) token.cancel('pause');
+    if (future != null) {
+      await future.catchError((Object _) {});
+    }
+    if (_disposed) return;
     await _dao.pause(localTrackId);
+    if (_disposed) return;
     _set(
       localTrackId,
       DownloadStatus(
@@ -1030,14 +1231,25 @@ class DownloadController extends Notifier<Map<String, DownloadStatus>> {
   }
 
   Future<void> resume(String localTrackId) async {
+    if (_disposed) return;
+    final existing = await _dao.byId(localTrackId);
     await _dao.resume(localTrackId);
-    await start(localTrackId);
+    if (_disposed) return;
+    final origin = existing?.origin == DownloadOrigin.auto.name
+        ? DownloadOrigin.auto
+        : DownloadOrigin.manual;
+    final quality = existing?.quality != null
+        ? Quality.fromWire(existing!.quality!)
+        : null;
+    await start(localTrackId, origin: origin, quality: quality);
   }
 
   Future<void> cancelAutoQueue() async {
+    if (_disposed) return;
+    _queueEpoch++;
     await cancelAutoDownload();
     final removed = await _dao.removePendingAutoTasks();
-    if (removed.isEmpty) return;
+    if (_disposed || removed.isEmpty) return;
     final next = Map<String, DownloadStatus>.of(state)
       ..removeWhere((id, _) => removed.contains(id));
     state = next;
@@ -1045,66 +1257,118 @@ class DownloadController extends Notifier<Map<String, DownloadStatus>> {
   }
 
   Future<void> pauseAll() async {
-    for (final id in _active.keys.toList()) {
-      await pause(id);
-    }
+    if (_disposed) return;
+    _queueEpoch++;
     await _dao.pauseAll();
+    if (_disposed) return;
+    final tokens = _active.values.toList();
+    final futures = _activeFutures.values.toList();
+    for (final token in tokens) {
+      if (!token.isCancelled) token.cancel('pause');
+    }
+    if (futures.isNotEmpty) {
+      await Future.wait([
+        for (final f in futures) f.catchError((Object _) {}),
+      ]);
+    }
+    if (_disposed) return;
+    await _dao.pauseAll();
+    if (_disposed) return;
     final tasks = await _dao.all();
+    if (_disposed) return;
+    final next = Map<String, DownloadStatus>.of(state);
     for (final task in tasks) {
       if (task.state == DownloadTaskState.paused.name) {
-        _set(
-          task.localTrackId,
-          DownloadStatus(
-            phase: DownloadPhase.paused,
-            progress: state[task.localTrackId]?.progress,
-          ),
+        next[task.localTrackId] = DownloadStatus(
+          phase: DownloadPhase.paused,
+          progress: next[task.localTrackId]?.progress,
         );
       }
     }
+    state = next;
+    _invalidate(null);
   }
 
   Future<void> resumeAll() async {
+    if (_disposed) return;
     await _dao.resumePaused();
-    final tasks = await _dao.all();
-    for (final task in tasks) {
-      if (task.state != DownloadTaskState.queued.name) continue;
-      final current = await _dao.byId(task.localTrackId);
-      if (current?.state != DownloadTaskState.queued.name) continue;
-      try {
-        await start(task.localTrackId);
-      } on Object {
-        // Ошибка одного трека не должна останавливать остальную очередь.
-      }
-    }
+    if (_disposed) return;
+    final next = Map<String, DownloadStatus>.of(state)
+      ..removeWhere((_, status) => status.phase == DownloadPhase.paused);
+    state = next;
+    _invalidate(null);
+    unawaited(_pump(origin: DownloadOrigin.manual));
   }
 
   Future<void> remove(String localTrackId) async {
+    if (_disposed) return;
+    final services = ref.read(appServicesProvider);
+    final downloaded = await services.db.streamsDao.downloadedFile(
+      localTrackId,
+    );
+    final task = await _dao.byId(localTrackId);
+    final wasAuto =
+        downloaded?.origin == DownloadOrigin.auto.name ||
+        task?.origin == DownloadOrigin.auto.name;
+
+    _removed.add(localTrackId);
     final token = _active.remove(localTrackId);
     _activeOrigin.remove(localTrackId);
-    token?.cancel('remove');
-    await DownloadService(ref.read(appServicesProvider)).remove(localTrackId);
-    await _dao.remove(localTrackId);
+    final future = _activeFutures[localTrackId];
+    if (token != null && !token.isCancelled) token.cancel('remove');
+    if (future != null) {
+      await future.catchError((Object _) {});
+    }
+    _removed.remove(localTrackId);
+    if (_disposed) return;
+
+    await DownloadService(services).remove(localTrackId);
+    if (_disposed) return;
+    if (wasAuto) {
+      // Ручное удаление авто-трека оставляет tombstone, чтобы следующая
+      // синхронизация лайков не перекачала его обратно.
+      await _dao.exclude(localTrackId, reason: 'удалён вручную');
+    } else {
+      await _dao.remove(localTrackId);
+    }
+    if (_disposed) return;
     final next = Map<String, DownloadStatus>.of(state)..remove(localTrackId);
     state = next;
     _invalidate(localTrackId);
   }
 
   Future<void> removeAll() async {
+    if (_disposed) return;
+    _queueEpoch++;
+    final activeIds = _active.keys.toList();
+    _removed.addAll(activeIds);
+    final futures = _activeFutures.values.toList();
     for (final token in _active.values) {
-      token.cancel('remove');
+      if (!token.isCancelled) token.cancel('remove');
     }
     _active.clear();
     _activeOrigin.clear();
-    final service = DownloadService(ref.read(appServicesProvider));
-    final rows = await ref
-        .read(appServicesProvider)
-        .db
-        .select(ref.read(appServicesProvider).db.downloadedFiles)
-        .get();
-    for (final row in rows) {
-      await service.remove(row.localTrackId);
+    if (futures.isNotEmpty) {
+      await Future.wait([
+        for (final f in futures) f.catchError((Object _) {}),
+      ]);
+    }
+    _removed.removeAll(activeIds);
+    if (_disposed) return;
+
+    final services = ref.read(appServicesProvider);
+    final service = DownloadService(services);
+    final rows = await services.db.select(services.db.downloadedFiles).get();
+    final taskRows = await _dao.all();
+    final ids = <String>{
+      for (final row in rows) row.localTrackId,
+      for (final task in taskRows) task.localTrackId,
+    };
+    for (final id in ids) {
+      await service.remove(id);
     }
     await _dao.clear();
+    if (_disposed) return;
     state = const {};
     _invalidate(null);
   }
@@ -1116,6 +1380,7 @@ class DownloadController extends Notifier<Map<String, DownloadStatus>> {
     required int extraBytes,
     required bool checkFreeSpace,
   }) async {
+    if (_disposed) return false;
     final limit = ref.read(prefsProvider).downloadLimitBytes;
     if (limit != null) {
       final summary = await _dao.completedFilesSummary();
@@ -1129,26 +1394,29 @@ class DownloadController extends Notifier<Map<String, DownloadStatus>> {
   /// Подтягивает обложки у треков, скачанных до появления локальных картинок:
   /// без них «Скачанное» офлайн показывает заглушки.
   Future<int> backfillCovers({int limit = 200}) async {
+    if (_disposed) return 0;
     final services = ref.read(appServicesProvider);
     final service = DownloadService(services);
     final rows = await services.db.streamsDao.completeWithoutCover(
       limit: limit,
     );
-    if (rows.isEmpty) return 0;
+    if (_disposed || rows.isEmpty) return 0;
     AppLogger.instance.info('бэкфилл обложек: пробуем ${rows.length} треков');
     var saved = 0;
     for (final row in rows) {
+      if (_disposed) break;
       final path = await service.saveCover(row.localTrackId);
       if (path == null) continue;
       await services.db.streamsDao.setCoverPath(row.localTrackId, path);
       saved++;
     }
     AppLogger.instance.info('бэкфилл обложек: сохранено $saved');
-    if (saved > 0) _invalidate(null);
+    if (saved > 0 && !_disposed) _invalidate(null);
     return saved;
   }
 
   void _writeProgress(String id, int received, int? total) {
+    if (_disposed) return;
     final now = DateTime.now();
     final last = _lastProgressWrite[id];
     if (last != null && now.difference(last) < const Duration(seconds: 1)) {

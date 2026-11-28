@@ -39,12 +39,14 @@ class _TrackListSheetState extends ConsumerState<_TrackListSheet> {
   final TextEditingController _lines = TextEditingController();
   final TextEditingController _link = TextEditingController();
   bool _busy = false;
+  bool _disposed = false;
   String? _error;
   int _done = 0;
   int _total = 0;
 
   @override
   void dispose() {
+    _disposed = true;
     _title.dispose();
     _lines.dispose();
     _link.dispose();
@@ -62,12 +64,15 @@ class _TrackListSheetState extends ConsumerState<_TrackListSheet> {
     final registry = ref.read(appServicesProvider).registry;
     final soundCloud = registry.byId(SourceId.soundcloud);
     PlaylistLinkResult? found;
+    final fetcher = PlaylistLinkFetcher(
+      soundCloud: soundCloud is SoundCloudSource ? soundCloud : null,
+    );
     try {
-      found = await PlaylistLinkFetcher(
-        soundCloud: soundCloud is SoundCloudSource ? soundCloud : null,
-      ).fetch(_link.text);
+      found = await fetcher.fetch(_link.text);
     } on Object {
       found = null;
+    } finally {
+      fetcher.dispose();
     }
     if (!mounted) return false;
     setState(() => _busy = false);
@@ -120,6 +125,7 @@ class _TrackListSheetState extends ConsumerState<_TrackListSheet> {
           ).import(
             title: _title.text,
             text: _lines.text,
+            isCancelled: () => _disposed || !mounted,
             onProgress: (done, total) {
               if (mounted) {
                 setState(() {
@@ -129,8 +135,8 @@ class _TrackListSheetState extends ConsumerState<_TrackListSheet> {
               }
             },
           );
-      ref.invalidate(playlistsProvider);
       if (!mounted) return;
+      ref.invalidate(playlistsProvider);
       Navigator.of(context).pop(result);
       messenger.showSnackBar(
         SnackBar(

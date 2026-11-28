@@ -5,6 +5,7 @@ import 'dart:ui' show PlatformDispatcher;
 
 import 'package:audio_service/audio_service.dart';
 import 'package:audio_session/audio_session.dart';
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:just_audio/just_audio.dart';
 
 import '../../app_services.dart';
@@ -35,13 +36,19 @@ import 'queue_manager.dart';
 class MusicBackgroundAudioHandler extends BaseAudioHandler
     with SeekHandler
     implements PlaybackController {
-  MusicBackgroundAudioHandler(this._services) {
+  MusicBackgroundAudioHandler(
+    this._services, {
+    @visibleForTesting this.playerFactory,
+    @visibleForTesting bool restoreOnStart = true,
+  }) {
     instance = this;
     _bindPlayer();
     _services.onEqualizerChanged = _syncEqualizer;
     unawaited(_syncEqualizer());
-    _restoring = _restoreState();
-    unawaited(_bindAudioSession());
+    _restoring = restoreOnStart ? _restoreState() : Future<void>.value();
+    if (restoreOnStart) {
+      unawaited(_bindAudioSession());
+    }
   }
 
   /// Восстановление прошлой сессии: режимы, очередь, источник и позиция.
@@ -218,6 +225,7 @@ class MusicBackgroundAudioHandler extends BaseAudioHandler
   static MusicBackgroundAudioHandler? instance;
 
   final AppServices _services;
+  final AudioPlayer Function(AndroidEqualizer equalizer)? playerFactory;
   late AndroidEqualizer _equalizer;
   late AudioPlayer _player = _newPlayer();
 
@@ -242,6 +250,8 @@ class MusicBackgroundAudioHandler extends BaseAudioHandler
   AudioPlayer _newPlayer() {
     final equalizer = AndroidEqualizer();
     _equalizer = equalizer;
+    final custom = playerFactory?.call(equalizer);
+    if (custom != null) return custom;
     return AudioPlayer(
       // Прерывания (звонок, другое приложение со звуком) разбирает сам
       // обработчик — см. [_onInterruption]: встроенная логика just_audio
@@ -491,7 +501,7 @@ class MusicBackgroundAudioHandler extends BaseAudioHandler
     for (var guard = 0; guard <= limit; guard++) {
       final String? id;
       if (_isRadio && _queue.remainingAfterCurrent == 0) {
-        id = await _refillRadio(moveToFirstNew: true) ? _queue.currentId : null;
+        id = await _refillRadio() ? _queue.advance() : null;
       } else {
         id = _queue.advance();
       }
@@ -579,11 +589,15 @@ class MusicBackgroundAudioHandler extends BaseAudioHandler
   Future<void> _stop({bool report = true}) async {
     _generation++;
     _wantPlaying = false;
+    _resumeAfterInterruption = false;
+    _resumeTimer?.cancel();
     _killOutgoing();
     _sleepTimer?.cancel();
     _sleepAtTrackEnd = false;
     _pauseWatchdog?.cancel();
     _stallProbe?.cancel();
+    _periodicSnapshot?.cancel();
+    _periodicSnapshot = null;
     await _fadeOut();
     await _player.stop();
     await _setVolume(1);
@@ -620,6 +634,7 @@ class MusicBackgroundAudioHandler extends BaseAudioHandler
     // Иначе play() запускал старый трек, который ещё стоит в плеере.
     if (_snapshot.resolving) return;
     if (_player.processingState == ProcessingState.idle) {
+      _consecutiveFailures = 0;
       await _playCurrent();
       return;
     }
@@ -678,15 +693,25 @@ class MusicBackgroundAudioHandler extends BaseAudioHandler
     if (_wantPlaying) return;
     await _setVolume(1);
     _startPauseWatchdog();
+    _periodicSnapshot?.cancel();
+    _periodicSnapshot = null;
     // Позиция паузы сразу в базу: процесс могут убить раньше 30-секундного
     // автосохранения.
-    _scheduleSnapshot();
+    _scheduleSnapshot(periodic: false);
   }
 
   @override
   Future<void> seek(Duration position) async {
-    await _player.seek(position);
-    _scheduleSnapshot();
+    final clamped = position < Duration.zero ? Duration.zero : position;
+    if (_player.processingState == ProcessingState.idle) {
+      _pendingSeek = clamped;
+    } else {
+      _pendingSeek = Duration.zero;
+      await _player.seek(clamped);
+    }
+    _publish(_snapshot.copyWith(position: clamped));
+    _emitServiceState();
+    _scheduleSnapshot(periodic: _wantPlaying);
   }
 
   @override
@@ -811,10 +836,15 @@ class MusicBackgroundAudioHandler extends BaseAudioHandler
         } else {
           _listened.stop();
         }
+        final activePlaying =
+            (_outgoing != null && state.processingState == ProcessingState.idle)
+            ? true
+            : state.playing;
         _publish(
           _snapshot.copyWith(
             // Пока пауза гасит звук, плеер ещё «играет», а кнопка уже нет.
-            playing: state.playing && _wantPlaying,
+            // При переключении на второй плеер во время кроссфейда не мигаем false.
+            playing: activePlaying && _wantPlaying,
             buffering:
                 state.processingState == ProcessingState.loading ||
                 state.processingState == ProcessingState.buffering,
@@ -919,15 +949,38 @@ class MusicBackgroundAudioHandler extends BaseAudioHandler
   }
 
   Future<void> _crossfadeToNext() async {
-    // Отчёт о прослушанном делаем до перехода очереди: он берёт текущий трек.
-    _finishReportedFor = _generation;
-    _reportCurrent(PlaybackEventType.trackFinished);
+    final generation = _generation;
+    if (!_wantPlaying) return;
+    final finishedTrackId = _queue.currentId;
+    final finishedSource = _snapshot.usedSource;
+    final finishedQuality = _snapshot.quality ?? Quality.auto;
+    final savedPosition = _queue.displayPosition;
     final next = await _nextTrack();
-    // Следующего нет — трек доиграет сам, обычным путём.
-    if (next == null) return;
+    // Следующего нет, либо пользователь уже переключил/поставил паузу:
+    // откатываем сдвиг очереди и ничего не сбрасываем.
+    if (next == null || generation != _generation || !_wantPlaying) {
+      if (generation == _generation && savedPosition >= 0) {
+        _queue.jumpToPosition(savedPosition);
+      }
+      return;
+    }
     // Тишину в начале следующего трека пропускаем: иначе первые секунды
     // сведения уходят в пустоту, и кажется, что трек просто стих.
     final inStart = (await _services.db.tracksDao.fadePointsOf(next))?.inStart;
+    if (generation != _generation || !_wantPlaying) {
+      if (generation == _generation && savedPosition >= 0) {
+        _queue.jumpToPosition(savedPosition);
+      }
+      return;
+    }
+    // Отчёт делаем только после подтверждённого перехода и передаём старый trackId.
+    _finishReportedFor = generation;
+    _reportTrack(
+      finishedTrackId,
+      finishedSource,
+      PlaybackEventType.trackFinished,
+      quality: finishedQuality,
+    );
     _pendingSeek =
         inStart != null &&
             inStart > const Duration(milliseconds: 300) &&
@@ -1004,7 +1057,10 @@ class MusicBackgroundAudioHandler extends BaseAudioHandler
       final outV = math.pow(math.cos(t * math.pi / 2), 1.6).toDouble();
       // Пауза или пропуск посреди сведения гасят звук от этой громкости.
       _volume = inV;
-      await Future.wait([old.setVolume(outV), incoming.setVolume(inV)]);
+      await Future.wait([
+        old.setVolume(outV).catchError((Object _) {}),
+        incoming.setVolume(inV),
+      ]);
       if (t >= 1) break;
       await Future<void>.delayed(const Duration(milliseconds: stepMs));
     }
@@ -1203,10 +1259,12 @@ class MusicBackgroundAudioHandler extends BaseAudioHandler
         PlayerIssue(result.failures, needsUserAction: result.needsUserAction),
       );
       if (_consecutiveFailures >= maxConsecutivePlaybackFailures) {
-        // Не идём дальше по очереди из двухсот позиций без сети.
+        // Не идём дальше по очереди из двухсот позиций без сети и сбрасываем
+        // старый плеер в idle, чтобы повторный play() не запустил прошлый трек.
         _wantPlaying = false;
-        await _player.pause();
+        await _player.stop();
         _publish(_snapshot.copyWith(resolving: false, playing: false));
+        _emitServiceState(stopped: true);
         return;
       }
       await _skipFailed();
@@ -1238,9 +1296,11 @@ class MusicBackgroundAudioHandler extends BaseAudioHandler
         if (generation == _generation) await _skipFailed();
         return;
       }
+      await _player.stop();
       await _setVolume(1);
       if (generation == _generation) {
-        _publish(_snapshot.copyWith(resolving: false));
+        _publish(_snapshot.copyWith(resolving: false, playing: false));
+        _emitServiceState(stopped: true);
       }
       return;
     }
@@ -1255,7 +1315,10 @@ class MusicBackgroundAudioHandler extends BaseAudioHandler
         ? _playsUncensored(variants) &&
               await db.streamsDao.downloadIsUncensored(localTrackId)
         : _playsUncensored(variants);
-    if (generation != _generation) return;
+    if (generation != _generation) {
+      _killOutgoing();
+      return;
+    }
     _publish(
       _snapshot.copyWith(
         resolving: false,
@@ -1266,11 +1329,7 @@ class MusicBackgroundAudioHandler extends BaseAudioHandler
     );
     if (!_wantPlaying) {
       // Паузу нажали, пока трек грузился: оставляем его готовым, но тихим.
-      _killOutgoing();
-      await _setVolume(1);
-      _startPauseWatchdog();
-      _startStallProbe();
-      _scheduleSnapshot();
+      await _parkPausedAfterLoad();
       return;
     }
     // Новый плеер (кроссфейд, первый запуск) — новая аудиосессия: пока
@@ -1281,11 +1340,33 @@ class MusicBackgroundAudioHandler extends BaseAudioHandler
         const Duration(milliseconds: 800),
         onTimeout: () {},
       );
-      if (generation != _generation) return;
+      if (generation != _generation) {
+        _killOutgoing();
+        return;
+      }
+      if (!_wantPlaying) {
+        await _parkPausedAfterLoad();
+        return;
+      }
     }
     await _reclaimFocus();
+    if (generation != _generation) {
+      _killOutgoing();
+      return;
+    }
+    if (!_wantPlaying) {
+      await _parkPausedAfterLoad();
+      return;
+    }
     await _setVolume(0);
-    if (generation != _generation) return;
+    if (generation != _generation) {
+      _killOutgoing();
+      return;
+    }
+    if (!_wantPlaying) {
+      await _parkPausedAfterLoad();
+      return;
+    }
     _startPlayback();
     if (faded != null) {
       unawaited(_crossRamp(faded, _player));
@@ -1305,6 +1386,14 @@ class MusicBackgroundAudioHandler extends BaseAudioHandler
     _startStallProbe();
     _scheduleSnapshot();
     unawaited(_prefetchRadio().whenComplete(() => _prefetchNext(generation)));
+  }
+
+  Future<void> _parkPausedAfterLoad() async {
+    _killOutgoing();
+    await _setVolume(1);
+    _startPauseWatchdog();
+    _startStallProbe();
+    _scheduleSnapshot(periodic: false);
   }
 
   /// Пока играет текущий трек, заранее резолвим следующий и прогреваем
@@ -1421,12 +1510,17 @@ class MusicBackgroundAudioHandler extends BaseAudioHandler
     await _playCurrent();
   }
 
+  @override
+  Future<void> loadMoreRadio() async {
+    await _refillRadio();
+  }
+
   /// Фоновая докачка волны, пока очередь ещё играет. Один запрос за раз,
-  /// только когда до конца осталось мало треков.
+  /// пока впереди меньше 15 треков.
   Future<void> _prefetchRadio() async {
     if (_sourceHint?['kind'] != 'radio') return;
-    if (_queue.remainingAfterCurrent >= 3) return;
-    await _refillRadio(moveToFirstNew: false);
+    if (_queue.remainingAfterCurrent >= 15) return;
+    await _refillRadio();
   }
 
   /// Докачка волны «SoundCloud»: похожие на последние треки SoundCloud в
@@ -1464,17 +1558,16 @@ class MusicBackgroundAudioHandler extends BaseAudioHandler
     return tracks;
   }
 
-  Future<bool> _refillRadio({bool moveToFirstNew = false}) async {
+  Future<bool> _refillRadio() async {
     if (!_isRadio) return false;
     final pending = _radioRefill;
     if (pending != null) {
-      // Фоновая докачка уже идёт: раньше второй вызов сразу получал false,
-      // и волна, доиграв трек в этот момент, останавливалась.
+      // Фоновая докачка уже идёт: ждём её завершения, но курсор очереди здесь
+      // не двигаем — единственный advance() делает вызвавший _nextTrack().
       final added = await pending;
-      if (!moveToFirstNew) return added;
-      return _queue.remainingAfterCurrent > 0 && _queue.advance() != null;
+      return added || _queue.remainingAfterCurrent > 0;
     }
-    final future = _doRefillRadio(moveToFirstNew: moveToFirstNew);
+    final future = _doRefillRadio();
     _radioRefill = future;
     try {
       return await future;
@@ -1483,7 +1576,7 @@ class MusicBackgroundAudioHandler extends BaseAudioHandler
     }
   }
 
-  Future<bool> _doRefillRadio({required bool moveToFirstNew}) async {
+  Future<bool> _doRefillRadio() async {
     final source = _services.yandex;
     if (source == null) return false;
 
@@ -1503,8 +1596,8 @@ class MusicBackgroundAudioHandler extends BaseAudioHandler
             )..shuffle())
           : await source.station.waveMany(
               station: station,
-              batches: 3,
-              target: 15,
+              batches: 5,
+              target: 25,
               queue: await _lastYandexTrackId(),
             );
       if (_services.hideAiTracks) {
@@ -1524,17 +1617,17 @@ class MusicBackgroundAudioHandler extends BaseAudioHandler
         limit: 400,
         minPlayedMs: 3000,
       );
-      // Уже стоящие в очереди треки считаем «недавними»: докачка не должна
-      // возвращать то, что сейчас играет или только что сыграло.
+      // Уже стоящие в очереди треки исключаем сразу, чтобы minFresh не
+      // расходовался на дубли, которые всё равно отбросит appendBatch.
       final picked = pickWaveIndexes(
         tracks: tracks,
         ids: ids,
-        recent: {...recent, ..._queue.items},
-        disliked: disliked,
-        minFresh: 4,
+        recent: recent,
+        disliked: {...disliked, ..._queue.items},
+        minFresh: 12,
       );
       final playableIds = [for (final i in picked) ids[i]];
-      if (!_queue.appendBatch(playableIds, moveToFirstNew: moveToFirstNew)) {
+      if (!_queue.appendBatch(playableIds, moveToFirstNew: false)) {
         // Ротор вернул то же самое — пробуем ещё раз на следующем треке.
         return false;
       }
@@ -1583,13 +1676,22 @@ class MusicBackgroundAudioHandler extends BaseAudioHandler
 
   /// Записать текущий трек в историю и сообщить источнику. Всё нужное
   /// забираем синхронно: следующий трек уже может начать копить своё время.
-  void _reportCurrent(PlaybackEventType type) {
-    final localTrackId = _queue.currentId;
-    final used = _snapshot.usedSource;
+  void _reportCurrent(PlaybackEventType type) => _reportTrack(
+    _queue.currentId,
+    _snapshot.usedSource,
+    type,
+    quality: _snapshot.quality ?? Quality.auto,
+  );
+
+  void _reportTrack(
+    String? localTrackId,
+    SourceId? used,
+    PlaybackEventType type, {
+    required Quality quality,
+  }) {
     if (localTrackId == null || used == null) return;
 
     final played = _takeListened();
-    final quality = _snapshot.quality ?? Quality.auto;
     final inStats = _services.collectStats;
     _enqueueReport(() async {
       // История раньше сети: она нужна сразу (волна не повторяет недавнее).
@@ -1623,10 +1725,26 @@ class MusicBackgroundAudioHandler extends BaseAudioHandler
       return;
     }
     try {
-      await source.reportPlaybackEvent(variant, type, played);
+      await source.reportPlaybackEvent(
+        variant,
+        type,
+        played,
+        station: _feedbackStation(),
+      );
     } on Object {
       // Отчёт прослушивания не имеет права ронять воспроизведение.
     }
+  }
+
+  String? _feedbackStation() {
+    if (!_isRadio) return null;
+    final station = _sourceHint?['station']?.toString();
+    if (station == null ||
+        station.isEmpty ||
+        station.startsWith('playlist:')) {
+      return null;
+    }
+    return station;
   }
 
   /// Ищет ту же песню в других playable-источниках (SoundCloud/Яндекс),
@@ -1718,7 +1836,10 @@ class MusicBackgroundAudioHandler extends BaseAudioHandler
     _stallProbe?.cancel();
     _stallSeconds = 0;
     _stallProbe = Timer.periodic(const Duration(seconds: 1), (timer) async {
-      if (!_snapshot.playing || !_snapshot.buffering) return;
+      if (!_snapshot.playing || !_snapshot.buffering) {
+        _stallSeconds = 0;
+        return;
+      }
       final ahead = _player.bufferedPosition - _player.position;
       if (ahead >= bufferStallThreshold) {
         _stallSeconds = 0;
@@ -1769,11 +1890,18 @@ class MusicBackgroundAudioHandler extends BaseAudioHandler
       await _load(fresh.target);
       if (generation != _generation) return;
       if (position > Duration.zero) await _player.seek(position);
-      if (resume) _startPlayback();
+      if (generation != _generation) return;
+      if (resume && _wantPlaying) {
+        await _reclaimFocus();
+        if (generation == _generation && _wantPlaying) {
+          _startPlayback();
+        }
+      }
       _publish(
         _snapshot.copyWith(
           usedSource: fresh.usedSource,
           quality: fresh.quality,
+          clearIssue: true,
         ),
       );
       // Проба гасит себя перед перевалидацией: без перезапуска второе
@@ -1827,9 +1955,14 @@ class MusicBackgroundAudioHandler extends BaseAudioHandler
     return true;
   }
 
-  void _scheduleSnapshot() {
+  void _scheduleSnapshot({bool periodic = true}) {
     _snapshotTimer?.cancel();
     _snapshotTimer = Timer(const Duration(seconds: 1), _saveSnapshotNow);
+    if (!periodic) {
+      _periodicSnapshot?.cancel();
+      _periodicSnapshot = null;
+      return;
+    }
     _periodicSnapshot ??= Timer.periodic(
       const Duration(seconds: 30),
       (_) => _saveSnapshotNow(),
@@ -1837,7 +1970,18 @@ class MusicBackgroundAudioHandler extends BaseAudioHandler
   }
 
   Future<void> _saveSnapshotNow() async {
-    if (_queue.items.isEmpty) return;
+    if (_queue.items.isEmpty) {
+      await _services.db.queueDao.save(
+        kind: QueueDao.kindPlayer,
+        localTrackIds: const [],
+        index: 0,
+        position: Duration.zero,
+        repeatMode: _repeatToWire(_queue.repeat),
+        shuffleEnabled: _queue.shuffle == PlaybackShuffle.shuffled,
+        sourceHint: null,
+      );
+      return;
+    }
     // Звук не загружен (после перезапуска или долгой паузы): позиция плеера
     // тут ноль, а настоящая ждёт в [_pendingSeek]. Без этого смена повтора
     // или закрытие приложения до нажатия «играть» затирали место в треке.
@@ -1866,6 +2010,11 @@ class MusicBackgroundAudioHandler extends BaseAudioHandler
   /// Наружу: состояние уведомления, транспорта и блокировки экрана.
   void _emitServiceState({bool stopped = false}) {
     final playing = stopped ? false : _snapshot.playing;
+    final position =
+        _player.processingState == ProcessingState.idle &&
+            _pendingSeek > Duration.zero
+        ? _pendingSeek
+        : _player.position;
     playbackState.add(
       PlaybackState(
         processingState: switch (stopped) {
@@ -1879,7 +2028,7 @@ class MusicBackgroundAudioHandler extends BaseAudioHandler
           },
         },
         playing: playing,
-        updatePosition: _player.position,
+        updatePosition: position,
         bufferedPosition: _player.bufferedPosition,
         speed: 1.0,
         repeatMode: _repeatToService(_queue.repeat),
@@ -1939,13 +2088,13 @@ class MusicBackgroundAudioHandler extends BaseAudioHandler
   Future<void> _syncEqualizer() async {
     final player = _player;
     final enabled = _services.eqEnabled;
-    await _equalizer.setEnabled(enabled);
-    if (!enabled) {
-      _equalizerSyncedFor = player;
-      return;
-    }
     final custom = _services.eqPreset == equalizerCustomId;
     try {
+      await _equalizer.setEnabled(enabled);
+      if (!enabled) {
+        _equalizerSyncedFor = player;
+        return;
+      }
       final params = await _equalizer.parameters;
       final centers = [for (final band in params.bands) band.centerFrequency];
       final gains = custom

@@ -1,10 +1,13 @@
+import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:typed_data';
 
+import 'package:crypto/crypto.dart';
+import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
+import '../../core/logging/app_logger.dart';
 import '../../core/platform/mimiko_platform.dart';
 import '../../core/sources/music_source.dart';
 import '../../core/sources/source_dto.dart';
@@ -16,6 +19,18 @@ import '../../core/sources/stream_target.dart';
 /// Сюда же на этапе «офлайн» ложатся скачанные треки, поэтому источник
 /// работает по тем же правилам, что и сетевые.
 class LocalSource implements MusicSource {
+  LocalSource({
+    Future<Directory> Function()? directoryProvider,
+    Future<Directory> Function()? artRootProvider,
+    Future<LocalMediaInfo> Function(String path)? mediaInfoReader,
+  }) : _directoryProvider = directoryProvider ?? musicDirectory,
+       _artRootProvider = artRootProvider ?? getApplicationSupportDirectory,
+       _mediaInfoReader = mediaInfoReader ?? MimikoPlatform.mediaInfo;
+
+  final Future<Directory> Function() _directoryProvider;
+  final Future<Directory> Function() _artRootProvider;
+  final Future<LocalMediaInfo> Function(String path) _mediaInfoReader;
+
   static const Set<String> _audioExtensions = {
     '.mp3',
     '.m4a',
@@ -114,39 +129,59 @@ class LocalSource implements MusicSource {
   Future<void> reportPlaybackEvent(
     SourceTrack track,
     PlaybackEventType type,
-    Duration played,
-  ) async {}
+    Duration played, {
+    String? station,
+  }) async {}
 
   @override
   Future<void> dispose() async {}
 
   Future<List<SourceTrack>> _scan() async {
-    final dir = await musicDirectory();
-    if (await dir.exists() == false) return const [];
+    final Directory dir;
+    try {
+      dir = await _directoryProvider();
+      if (await dir.exists() == false) return const [];
+    } on FileSystemException catch (error) {
+      AppLogger.instance.warn('локальный каталог недоступен: $error');
+      return const [];
+    }
 
     final tracks = <SourceTrack>[];
-    await for (final entity in dir.list(recursive: true, followLinks: false)) {
-      if (entity is! File) continue;
-      final extension = p.extension(entity.path).toLowerCase();
-      if (!_audioExtensions.contains(extension)) continue;
+    try {
+      await for (final entity in dir.list(recursive: true, followLinks: false)) {
+        if (entity is! File) continue;
+        final extension = p.extension(entity.path).toLowerCase();
+        if (!_audioExtensions.contains(extension)) continue;
 
-      final info = await _infoFor(entity.path);
-      tracks.add(
-        SourceTrack(
-          // remoteId локального трека — это его путь: он и есть идентификатор.
-          ref: RemoteTrackRef(id, entity.path),
-          title: _pickTitle(info.title, entity.path),
-          artists: info.artist == null || info.artist!.isEmpty
-              ? const []
-              : [info.artist!],
-          album: info.album,
-          duration: Duration(milliseconds: info.durationMs),
-          coverUrl: await _coverFor(entity.path, info.art),
-          // Без декодирования длительность неизвестна, если в файле нет тега;
-          // отпечаток строится по нулю, матчинг с каталогами — на этапе офлайна.
-          raw: {'sizeBytes': await entity.length()},
-        ),
-      );
+        try {
+          final sizeBytes = await entity.length();
+          final meta = await _metaFor(entity.path);
+          final coverUrl = meta.coverPath != null &&
+                  await File(meta.coverPath!).exists()
+              ? Uri.file(meta.coverPath!).toString()
+              : null;
+          tracks.add(
+            SourceTrack(
+              // remoteId локального трека — это его путь: он и есть идентификатор.
+              ref: RemoteTrackRef(id, entity.path),
+              title: _pickTitle(meta.title, entity.path),
+              artists: meta.artist == null || meta.artist!.isEmpty
+                  ? const []
+                  : [meta.artist!],
+              album: meta.album,
+              duration: Duration(milliseconds: meta.durationMs),
+              coverUrl: coverUrl,
+              // Без декодирования длительность неизвестна, если в файле нет тега;
+              // отпечаток строится по нулю, матчинг с каталогами — на этапе офлайна.
+              raw: {'sizeBytes': sizeBytes},
+            ),
+          );
+        } on FileSystemException catch (error) {
+          AppLogger.instance.warn('локальный файл пропущен (${entity.path}): $error');
+        }
+      }
+    } on FileSystemException catch (error) {
+      AppLogger.instance.warn('ошибка обхода локальных файлов: $error');
     }
     tracks.sort(
       (a, b) => a.title.toLowerCase().compareTo(b.title.toLowerCase()),
@@ -154,15 +189,40 @@ class LocalSource implements MusicSource {
     return tracks;
   }
 
-  static final Map<String, LocalMediaInfo> _infoCache = {};
+  static const _maxCacheEntries = 500;
+  static final LinkedHashMap<String, _CachedMediaMeta> _infoCache =
+      LinkedHashMap();
 
-  /// Тег читаем один раз на файл за запуск приложения: обход папки
-  /// повторяется при каждом открытии вкладки «Файлы».
-  static Future<LocalMediaInfo> _infoFor(String path) async {
-    if (_infoCache[path] case final cached?) return cached;
-    final info = await MimikoPlatform.mediaInfo(path);
-    _infoCache[path] = info;
-    return info;
+  @visibleForTesting
+  static void clearCacheForTesting() => _infoCache.clear();
+
+  @visibleForTesting
+  static String stableKeyForTesting(String path) => _stableKey(path);
+
+  /// Тег читаем один раз на файл за запуск приложения; сырые байты обложки не
+  /// держим в RAM, а сбои чтения не кэшируем.
+  Future<_CachedMediaMeta> _metaFor(String path) async {
+    if (_infoCache[path] case final cached?) {
+      if (cached.coverPath == null || await File(cached.coverPath!).exists()) {
+        return cached;
+      }
+    }
+    final info = await _mediaInfoReader(path);
+    final coverPath = await _writeCoverFile(path, info.art);
+    final meta = _CachedMediaMeta(
+      title: info.title,
+      artist: info.artist,
+      album: info.album,
+      durationMs: info.durationMs,
+      coverPath: coverPath,
+    );
+    if (!info.failed) {
+      _infoCache[path] = meta;
+      while (_infoCache.length > _maxCacheEntries) {
+        _infoCache.remove(_infoCache.keys.first);
+      }
+    }
+    return meta;
   }
 
   static String _pickTitle(String? fromTag, String path) {
@@ -177,23 +237,38 @@ class LocalSource implements MusicSource {
 
   /// Обложку из тега пишем рядом с приложением и отдаём file-ссылку:
   /// тащить base64 через БД на каждый трек — лишний трафик для SQLite.
-  static Future<String?> _coverFor(String path, Uint8List? art) async {
+  Future<String?> _writeCoverFile(String path, Uint8List? art) async {
     if (art == null || art.isEmpty) return null;
     try {
-      final support = await getApplicationSupportDirectory();
+      final support = await _artRootProvider();
       final dir = Directory(p.join(support.path, 'art'));
       if (await dir.exists() == false) await dir.create(recursive: true);
       final file = File(p.join(dir.path, '${_stableKey(path)}.jpg'));
       if (await file.exists() == false) await file.writeAsBytes(art);
-      return Uri.file(file.path).toString();
+      return file.path;
     } on FileSystemException {
       return null;
     }
   }
 
-  static String _stableKey(String path) => base64Url
-      .encode(utf8.encode(path))
-      .replaceAll(RegExp(r'[^A-Za-z0-9]'), '');
+  static String _stableKey(String path) =>
+      sha1.convert(utf8.encode(path)).toString();
+}
+
+final class _CachedMediaMeta {
+  const _CachedMediaMeta({
+    this.title,
+    this.artist,
+    this.album,
+    this.durationMs = 0,
+    this.coverPath,
+  });
+
+  final String? title;
+  final String? artist;
+  final String? album;
+  final int durationMs;
+  final String? coverPath;
 }
 
 /// Каталог, куда ложатся локальные и скачанные файлы.

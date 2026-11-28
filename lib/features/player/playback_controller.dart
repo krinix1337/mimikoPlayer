@@ -46,4 +46,7 @@ abstract interface class PlaybackController {
 
   /// Дизлайк: убрать текущий трек из очереди и перейти к следующему.
   Future<void> dropCurrent();
+
+  /// Догрузить следующую пачку треков волны в конец очереди.
+  Future<void> loadMoreRadio();
 }

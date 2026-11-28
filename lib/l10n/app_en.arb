@@ -426,6 +426,7 @@
   "aboutSourcesNote": "Yandex Music for catalog, streams and the wave; SoundCloud for search and streams; local files from the Music folder. Lyrics: LRCLIB, Musixmatch, NetEase, official Yandex text and lyrics.ovh.",
   "settingsAiFilter": "AI filter",
   "accountConnected": "Connected",
+  "accountSignIn": "Sign in",
   "accountSignOut": "Sign out",
   "accountServices": "Services",
   "accountSoundCloudNote": "Search and streaming without signing in",
@@ -636,5 +637,8 @@
   "playerSleepLeft": "Fires in {count} min",
   "downloadRemoveQuestion": "Remove the downloaded file of this track? It will only play with a connection.",
   "settingsResetQuestion": "Reset all settings to defaults? The app icon stays as it is.",
-  "settingsStorageSubtitle": "Cache, downloads and database"
+  "settingsStorageSubtitle": "Cache, downloads and database",
+  "trackListCopy": "Copy track list",
+  "trackListCopied": "Copied {count} tracks",
+  "@trackListCopied": {"placeholders": {"count": {"type": "int"}}}
 }

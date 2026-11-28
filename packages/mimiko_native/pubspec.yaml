@@ -1,0 +1,19 @@
+name: mimiko_native
+description: Shared Android platform bridge across UI, AudioService, and WorkManager FlutterEngines.
+publish_to: none
+version: 0.0.1
+
+environment:
+  sdk: ^3.13.5
+  flutter: '>=3.24.0'
+
+dependencies:
+  flutter:
+    sdk: flutter
+
+flutter:
+  plugin:
+    platforms:
+      android:
+        package: net.nekto.mimiko_native
+        pluginClass: MimikoNativePlugin

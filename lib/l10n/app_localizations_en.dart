@@ -1222,6 +1222,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get accountConnected => 'Connected';
 
   @override
+  String get accountSignIn => 'Sign in';
+
+  @override
   String get accountSignOut => 'Sign out';
 
   @override
@@ -1769,4 +1772,12 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get settingsStorageSubtitle => 'Cache, downloads and database';
+
+  @override
+  String get trackListCopy => 'Copy track list';
+
+  @override
+  String trackListCopied(int count) {
+    return 'Copied $count tracks';
+  }
 }

@@ -35,4 +35,25 @@ void main() {
     );
     expect(find.textContaining('**', findRichText: true), findsNothing);
   });
+
+  testWidgets('BUG-20: одинаковые картинки в разных секциях имеют разные Hero-теги', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      const MaterialApp(
+        home: Scaffold(
+          body: SingleChildScrollView(
+            child: ReleaseNotes(
+              '## Первая\n\n![one](https://example.com/banner.png)\n\n'
+              '## Вторая\n\n![two](https://example.com/banner.png)\n',
+            ),
+          ),
+        ),
+      ),
+    );
+
+    final heroes = tester.widgetList<Hero>(find.byType(Hero)).toList();
+    expect(heroes, hasLength(2));
+    expect(heroes.map((h) => h.tag).toSet(), hasLength(2));
+  });
 }

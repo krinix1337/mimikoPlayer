@@ -20,14 +20,19 @@ Future<void> toggleArtistBlock(
 
   if (blocklist.isBlockedName(artist)) {
     await blocklist.unblock(db, artist);
-    messenger.showSnackBar(
-      SnackBar(content: Text(l.artistUnblockedDone(artist))),
-    );
+    if (context.mounted) {
+      messenger.showSnackBar(
+        SnackBar(content: Text(l.artistUnblockedDone(artist))),
+      );
+    }
     return;
   }
 
   await blocklist.block(db, artist);
-  messenger.showSnackBar(SnackBar(content: Text(l.artistBlockedDone(artist))));
+  if (context.mounted) {
+    messenger.showSnackBar(SnackBar(content: Text(l.artistBlockedDone(artist))));
+  }
+  if (!context.mounted) return;
 
   final controller = ref.read(playbackControllerProvider);
   final current = controller.snapshot.current;

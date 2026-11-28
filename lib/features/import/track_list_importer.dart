@@ -17,12 +17,13 @@ final class TrackListImporter {
     required String title,
     required String text,
     void Function(int done, int total)? onProgress,
+    bool Function()? isCancelled,
   }) async {
     final rows = [
       for (final line in text.split('\n'))
         if (line.trim().isNotEmpty) line.trim(),
     ].take(300).toList();
-    if (rows.isEmpty) {
+    if (rows.isEmpty || (isCancelled?.call() ?? false)) {
       return const TrackListImportResult(
         matched: 0,
         skipped: 0,
@@ -30,24 +31,19 @@ final class TrackListImporter {
       );
     }
 
-    final stamp = DateTime.now().millisecondsSinceEpoch;
-    final playlistId = 'pl_list_$stamp';
-    await db.libraryDao.ensurePlaylistShell(
-      id: playlistId,
-      source: SourceId.local,
-      remotePlaylistId: 'list:$stamp',
-      title: title.trim().isEmpty ? 'Импорт' : title.trim(),
-      kind: 'imported',
-      totalTracks: 0,
-    );
-    await db.libraryDao.clearPlaylistTracks(playlistId);
-
     var matched = 0;
     var skipped = 0;
     final entries =
         <({String localTrackId, String sourceId, String remoteId})>[];
     final cache = <String, SourceTrack?>{};
     for (var i = 0; i < rows.length; i++) {
+      if (isCancelled?.call() ?? false) {
+        return TrackListImportResult(
+          matched: matched,
+          skipped: skipped,
+          playlistId: null,
+        );
+      }
       onProgress?.call(i, rows.length);
       final parts = rows[i].split(RegExp(r'\s+[-–—]\s+|\t+'));
       if (parts.length < 2) {
@@ -80,6 +76,13 @@ final class TrackListImporter {
         }
         cache[key] = found;
       }
+      if (isCancelled?.call() ?? false) {
+        return TrackListImportResult(
+          matched: matched,
+          skipped: skipped,
+          playlistId: null,
+        );
+      }
       if (found == null) {
         skipped++;
         continue;
@@ -92,6 +95,26 @@ final class TrackListImporter {
       ));
       matched++;
     }
+    if (entries.isEmpty || (isCancelled?.call() ?? false)) {
+      onProgress?.call(rows.length, rows.length);
+      return TrackListImportResult(
+        matched: matched,
+        skipped: skipped,
+        playlistId: null,
+      );
+    }
+
+    final stamp = DateTime.now().millisecondsSinceEpoch;
+    final playlistId = 'pl_list_$stamp';
+    await db.libraryDao.ensurePlaylistShell(
+      id: playlistId,
+      source: SourceId.local,
+      remotePlaylistId: 'list:$stamp',
+      title: title.trim().isEmpty ? 'Импорт' : title.trim(),
+      kind: 'imported',
+      totalTracks: entries.length,
+    );
+    await db.libraryDao.clearPlaylistTracks(playlistId);
     await db.libraryDao.appendPlaylistTracks(playlistId, entries);
     onProgress?.call(rows.length, rows.length);
     return TrackListImportResult(

@@ -1,5 +1,7 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart' show visibleForTesting;
+
 import 'core/db/database.dart';
 import 'core/content/ai_filter.dart';
 import 'core/content/artist_blocklist.dart';
@@ -26,6 +28,25 @@ class AppServices {
     yandex = YandexSource(api: yandexApi)..attachAuth(yandexAuth!);
     registry = SourceRegistry([yandex!, SoundCloudSource(), LocalSource()]);
     resolver = StreamResolver(registry: registry, store: db.streamsDao);
+  }
+
+  /// Тестовый конструктор с подменяемыми зависимостями (без фоновых таймеров
+  /// и продакшен-БД).
+  @visibleForTesting
+  AppServices.forTesting({
+    required AppDatabase db,
+    SourceRegistry? registry,
+    StreamResolver? resolver,
+    this.yandexApi,
+    this.yandexAuth,
+    this.yandex,
+  }) {
+    this.db = db;
+    final resolvedRegistry = registry ?? SourceRegistry(const []);
+    this.registry = resolvedRegistry;
+    this.resolver =
+        resolver ??
+        StreamResolver(registry: resolvedRegistry, store: db.streamsDao);
   }
 
   YandexApi? yandexApi;

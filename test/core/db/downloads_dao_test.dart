@@ -251,4 +251,54 @@ void main() {
     expect(summary.count, 1);
     expect(summary.bytes, 1024);
   });
+
+  test('созревшая failed-задача возвращается через nextTask и сохраняет attempts (BUG-06)', () async {
+    final dao = db.downloadsDao;
+    await dao.enqueue('t_1', origin: DownloadOrigin.auto);
+    await dao.claim('t_1');
+    await dao.markFailed(
+      't_1',
+      error: 'network',
+      nextAttemptAt: DateTime.now().subtract(const Duration(minutes: 1)),
+    );
+
+    // Повторный enqueue авто не сбрасывает attempts в ноль.
+    await dao.enqueue('t_1', origin: DownloadOrigin.auto);
+    expect((await dao.byId('t_1'))?.attempts, 1);
+
+    final next = await dao.nextTask(origin: DownloadOrigin.auto);
+    expect(next?.localTrackId, 't_1');
+
+    final claimed = await dao.claim('t_1');
+    expect(claimed?.attempts, 2);
+  });
+
+  test('exclude создаёт tombstone даже без строки в download_tasks (BUG-06)', () async {
+    final dao = db.downloadsDao;
+    await dao.exclude('t_1', reason: 'удалён вручную');
+
+    expect(
+      await dao.enqueue('t_1', origin: DownloadOrigin.auto),
+      DownloadEnqueueResult.excluded,
+    );
+  });
+
+  test('requeueStale уважает excludeIds и includeAuto=false (BUG-05)', () async {
+    final dao = db.downloadsDao;
+    await dao.enqueue('t_1', origin: DownloadOrigin.auto);
+    await dao.claim('t_1');
+    await dao.enqueue('t_2', origin: DownloadOrigin.manual);
+    await dao.claim('t_2');
+    await dao.enqueue('t_3', origin: DownloadOrigin.manual);
+    await dao.claim('t_3');
+
+    final count = await dao.requeueStale(
+      excludeIds: {'t_2'},
+      includeAuto: false,
+    );
+    expect(count, 1);
+    expect((await dao.byId('t_1'))?.state, DownloadTaskState.downloading.name);
+    expect((await dao.byId('t_2'))?.state, DownloadTaskState.downloading.name);
+    expect((await dao.byId('t_3'))?.state, DownloadTaskState.queued.name);
+  });
 }

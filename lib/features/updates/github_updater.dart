@@ -93,29 +93,60 @@ class UpdateRelease {
 /// Сравнение версий по числовым сегментам. `1.3.0+6` и `v1.3.0` равны;
 /// `1.3.1-beta` считается старше `1.3.0`, но младше `1.3.1`.
 int compareVersions(String a, String b) {
-  List<int> numbers(String value) {
-    final core = value
-        .trim()
-        .replaceFirst(RegExp(r'^v', caseSensitive: false), '')
-        .split('+')
-        .first
-        .split('-')
-        .first;
+  String stripLeading(String v) => v
+      .trim()
+      .replaceFirst(RegExp(r'^v', caseSensitive: false), '')
+      .split('+')
+      .first;
+
+  List<int> numbers(String withoutBuild) {
+    final core = withoutBuild.split('-').first;
     return [for (final part in core.split('.')) int.tryParse(part) ?? 0];
   }
 
-  final left = numbers(a);
-  final right = numbers(b);
+  String? preRelease(String withoutBuild) {
+    final idx = withoutBuild.indexOf('-');
+    return idx < 0 ? null : withoutBuild.substring(idx + 1);
+  }
+
+  int comparePre(String left, String right) {
+    final aParts = left.split('.');
+    final bParts = right.split('.');
+    final len = aParts.length > bParts.length ? aParts.length : bParts.length;
+    for (var i = 0; i < len; i++) {
+      if (i >= aParts.length) return -1;
+      if (i >= bParts.length) return 1;
+      final aInt = int.tryParse(aParts[i]);
+      final bInt = int.tryParse(bParts[i]);
+      if (aInt != null && bInt != null) {
+        final cmp = aInt.compareTo(bInt);
+        if (cmp != 0) return cmp;
+      } else if (aInt != null || bInt != null) {
+        return aInt != null ? -1 : 1;
+      } else {
+        final cmp = aParts[i].compareTo(bParts[i]);
+        if (cmp != 0) return cmp;
+      }
+    }
+    return 0;
+  }
+
+  final leftNorm = stripLeading(a);
+  final rightNorm = stripLeading(b);
+  final left = numbers(leftNorm);
+  final right = numbers(rightNorm);
   final length = left.length > right.length ? left.length : right.length;
   for (var index = 0; index < length; index++) {
     final first = index < left.length ? left[index] : 0;
     final second = index < right.length ? right[index] : 0;
     if (first != second) return first.compareTo(second);
   }
-  final leftPre = a.contains('-');
-  final rightPre = b.contains('-');
-  if (leftPre != rightPre) return leftPre ? -1 : 1;
-  return 0;
+  final leftPre = preRelease(leftNorm);
+  final rightPre = preRelease(rightNorm);
+  if (leftPre == null && rightPre == null) return 0;
+  if (leftPre != null && rightPre == null) return -1;
+  if (leftPre == null && rightPre != null) return 1;
+  return comparePre(leftPre!, rightPre!);
 }
 
 /// Проверка обновлений в приватных релизах GitHub.
@@ -167,6 +198,10 @@ class GithubUpdater {
       }
     }
     final file = File('${dir.path}/${release.assetName}');
+    Future<void> cleanupPartial() async {
+      if (await file.exists()) await file.delete();
+    }
+
     try {
       await _dio.download(
         release.assetApiUrl,
@@ -176,6 +211,7 @@ class GithubUpdater {
         onReceiveProgress: onProgress,
       );
     } on DioException catch (error) {
+      await cleanupPartial();
       if (CancelToken.isCancel(error)) rethrow;
       final status = error.response?.statusCode;
       if (status == 401 || status == 403) {
@@ -185,9 +221,12 @@ class GithubUpdater {
         throw const UpdateException(UpdateFailure.notFound);
       }
       throw UpdateException(UpdateFailure.network, error.message);
+    } on Object {
+      await cleanupPartial();
+      rethrow;
     }
     if (!await verifyDigest(file, digest)) {
-      await file.delete();
+      await cleanupPartial();
       throw const UpdateException(UpdateFailure.checksum);
     }
     return file;

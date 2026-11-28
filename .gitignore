@@ -30,3 +30,5 @@ Thumbs.db
 docs/API_PROBE.md
 docs/social-preview.png
 docs/releases/*.html
+bugs.md
+.claude/

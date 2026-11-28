@@ -20,6 +20,7 @@ import '../../../theme/keyboard_theme.dart';
 import '../../../widgets/connected_button_group.dart';
 import '../../../widgets/pressable.dart';
 import '../../../widgets/human_bytes.dart';
+import '../../../widgets/source_label.dart';
 
 /// Единый внутренний отступ строк настроек: одинаковый везде, чтобы
 /// плашки групп не отличались друг от друга на глаз.
@@ -669,6 +670,7 @@ class LauncherIconRow extends ConsumerWidget {
     final l = AppLocalizations.of(context);
     final messenger = ScaffoldMessenger.of(context);
     final ok = await MimikoPlatform.setLauncherIcon(icon.component);
+    if (!context.mounted) return;
     if (!ok) {
       messenger.showSnackBar(
         SnackBar(content: Text(l.launcherIconFailed('android'))),
@@ -676,6 +678,7 @@ class LauncherIconRow extends ConsumerWidget {
       return;
     }
     await ref.read(prefsProvider.notifier).setLauncherIcon(icon);
+    if (!context.mounted) return;
     messenger.showSnackBar(SnackBar(content: Text(l.launcherIconApplied)));
   }
 }
@@ -717,7 +720,7 @@ class PriorityTile extends ConsumerWidget {
             onReorder: (next) async {
               await services.db.settingsDao.setPlaybackPriority(next);
               await services.applyPreferences();
-              ref.invalidate(sourcePriorityProvider);
+              if (context.mounted) ref.invalidate(sourcePriorityProvider);
             },
           ),
         ],
@@ -725,14 +728,11 @@ class PriorityTile extends ConsumerWidget {
     );
   }
 
-  static String _name(BuildContext context, SourceId id) => switch (id) {
-    SourceId.yandex => 'Яндекс',
-    SourceId.soundcloud => 'SoundCloud',
-    SourceId.youtube => AppLocalizations.of(context).sourceRemoved,
-    SourceId.local => AppLocalizations.of(context).collectionFiles,
-    SourceId.spotify => 'Spotify',
-    SourceId.deezer => 'Deezer',
-  };
+  static String _name(BuildContext context, SourceId id) => sourceLabel(
+    AppLocalizations.of(context),
+    id,
+    localAsCollection: true,
+  );
 
   static String _role(BuildContext context, MusicSource? source) {
     final l = AppLocalizations.of(context);
@@ -998,7 +998,7 @@ class DeleteDownloadsTile extends ConsumerWidget {
                   ],
                 ),
               );
-              if (confirmed != true) return;
+              if (confirmed != true || !context.mounted) return;
               await ref.read(downloadControllerProvider.notifier).removeAll();
               if (context.mounted) {
                 ScaffoldMessenger.of(
@@ -1011,7 +1011,10 @@ class DeleteDownloadsTile extends ConsumerWidget {
 }
 
 class CacheTile extends ConsumerStatefulWidget {
-  const CacheTile({super.key});
+  const CacheTile({super.key, @visibleForTesting this.tempDirectory});
+
+  /// Переопределение временного каталога для виджет-тестов.
+  final Future<Directory> Function()? tempDirectory;
 
   @override
   ConsumerState<CacheTile> createState() => _CacheTileState();
@@ -1027,21 +1030,37 @@ class _CacheTileState extends ConsumerState<CacheTile> {
   }
 
   Future<void> _measure() async {
-    final dir = await _cacheDir();
-    if (dir == null || !mounted) return;
+    final dir = await _cacheDir(widget.tempDirectory);
+    if (!mounted) return;
+    if (dir == null) {
+      setState(() => _bytes = 0);
+      return;
+    }
     var total = 0;
-    await for (final entity in dir.list(recursive: true, followLinks: false)) {
-      if (entity is File) total += await entity.length();
+    try {
+      await for (final entity in dir.list(recursive: true, followLinks: false)) {
+        if (entity is File) {
+          try {
+            total += await entity.length();
+          } on FileSystemException {
+            // Файл мог исчезнуть во время пересчёта.
+          }
+        }
+      }
+    } on FileSystemException {
+      // Каталог очищен во время чтения — показываем ноль.
     }
     if (mounted) setState(() => _bytes = total);
   }
 
-  static Future<Directory?> _cacheDir() async {
+  static Future<Directory?> _cacheDir([
+    Future<Directory> Function()? tempDirectory,
+  ]) async {
     try {
-      final base = await getTemporaryDirectory();
+      final base = await (tempDirectory?.call() ?? getTemporaryDirectory());
       final dir = Directory('${base.path}/libCachedImageData');
       return await dir.exists() ? dir : null;
-    } on FileSystemException {
+    } on Exception {
       return null;
     }
   }
@@ -1055,6 +1074,7 @@ class _CacheTileState extends ConsumerState<CacheTile> {
       trailing: TextButton(
         onPressed: () async {
           await DefaultCacheManager().emptyCache();
+          if (!mounted) return;
           await _measure();
           if (context.mounted) {
             ScaffoldMessenger.of(context)

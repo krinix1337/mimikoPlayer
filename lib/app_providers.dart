@@ -108,7 +108,7 @@ class PrefsController extends Notifier<Prefs> {
   Future<void> _write(Prefs next) async {
     state = next;
     await savePrefs(AppServices.ensure().db, next);
-    AppServices.ensure().applyPreferences();
+    await AppServices.ensure().applyPreferences();
   }
 
   Future<void> setThemeMode(ThemeMode mode) =>
@@ -189,8 +189,10 @@ class PrefsController extends Notifier<Prefs> {
       _write(state.copyWith(artworkShape: value));
 
   Future<void> setHideAiTracks(bool value) async {
-    if (value) await AiFilter.instance.ensureLoaded(force: true);
     await _write(state.copyWith(hideAiTracks: value));
+    if (value) {
+      unawaited(AiFilter.instance.ensureLoaded(force: true));
+    }
   }
 
   Future<void> setHomeCoverTone(HomeCoverTone tone) =>
@@ -351,6 +353,7 @@ final aiBadgeReadyProvider = FutureProvider<void>((ref) async {
 final combinedSearchProvider = StreamProvider.autoDispose
     .family<List<SourceSearchHit>, String>((ref, query) {
       final registry = ref.watch(appServicesProvider).registry;
+      ref.watch(yandexReadyProvider);
       final needle = query.trim();
       if (needle.isEmpty) return Stream.value(const <SourceSearchHit>[]);
       final hideAi = ref.watch(prefsProvider.select((p) => p.hideAiTracks));
@@ -366,6 +369,8 @@ final combinedSearchProvider = StreamProvider.autoDispose
       late final StreamController<List<SourceSearchHit>> controller;
       final bySource = <SourceId, List<SourceSearchHit>>{};
       var pending = sources.length;
+      var emitted = false;
+      var disposed = false;
 
       List<SourceSearchHit> snapshot() => [
         for (final source in sources) ...?bySource[source.id],
@@ -373,7 +378,13 @@ final combinedSearchProvider = StreamProvider.autoDispose
 
       void finish() {
         pending--;
-        if (pending == 0 && !controller.isClosed) controller.close();
+        if (pending == 0 && !disposed && !controller.isClosed) {
+          if (!emitted) {
+            emitted = true;
+            controller.add(const <SourceSearchHit>[]);
+          }
+          controller.close();
+        }
       }
 
       controller = StreamController<List<SourceSearchHit>>(
@@ -382,16 +393,19 @@ final combinedSearchProvider = StreamProvider.autoDispose
             () async {
               try {
                 if (hideAi) await AiFilter.instance.ensureLoaded();
+                if (disposed) return;
                 final result = await source
                     .search(needle, pageSize: 20)
                     .timeout(const Duration(seconds: 10));
+                if (disposed || controller.isClosed) return;
                 bySource[source.id] = [
                   for (final track in result.tracks)
                     if ((!hideAi || !AiFilter.instance.isAiTrack(track)) &&
                         !ArtistBlocklist.instance.isBlocked(track.artists))
                       SourceSearchHit(track.ref.source, track),
                 ];
-                if (!controller.isClosed) controller.add(snapshot());
+                emitted = true;
+                controller.add(snapshot());
               } on Object {
                 // Один упавший источник не должен гасить весь поиск.
               } finally {
@@ -401,7 +415,10 @@ final combinedSearchProvider = StreamProvider.autoDispose
           }
         },
       );
-      ref.onDispose(controller.close);
+      ref.onDispose(() {
+        disposed = true;
+        if (!controller.isClosed) controller.close();
+      });
       return controller.stream;
     });
 
@@ -465,6 +482,7 @@ final collectionProvider = FutureProvider.autoDispose
             row.title,
             row.artist,
             row.artistRemoteIds,
+            allArtists: row.artists,
           ))
             row,
       ];
@@ -482,7 +500,10 @@ final topArtistsProvider = FutureProvider<List<ArtistPlaycount>>((ref) async {
   final source = ref.watch(yandexSourceProvider);
   final missing = [
     for (final artist in artists)
-      if (artist.coverUrl == null && artist.remoteId.isNotEmpty) artist,
+      if (artist.coverUrl == null &&
+          artist.remoteId.isNotEmpty &&
+          !artist.remoteId.startsWith('name:'))
+        artist,
   ].take(10).toList();
   if (source != null && missing.isNotEmpty) {
     unawaited(_backfillArtistCovers(ref, source, db, missing));
@@ -498,6 +519,7 @@ Future<void> _backfillArtistCovers(
 ) async {
   var changed = false;
   for (final artist in artists) {
+    if (!ref.mounted) return;
     try {
       final brief = await source.artist(artist.remoteId);
       if (brief?.coverUrl == null) continue;
@@ -508,7 +530,7 @@ Future<void> _backfillArtistCovers(
       continue;
     }
   }
-  if (changed) ref.invalidateSelf();
+  if (changed && ref.mounted) ref.invalidateSelf();
 }
 
 /// Текст трека из LRCLIB. Пустой `Lyrics` — это «текста нет», а не ошибка:
@@ -752,13 +774,16 @@ final librarySyncProvider = FutureProvider<void>((ref) async {
   } on Object catch (error) {
     AppLogger.instance.warn('снятие лайков не повторилось: $error');
   }
+  if (!ref.mounted) return;
   try {
     await PendingFeedback.retry(services.db, source);
   } on Object catch (error) {
     AppLogger.instance.warn('офлайн-лайки не дошли: $error');
   }
+  if (!ref.mounted) return;
 
   final lastRaw = await services.db.settingsDao.value(_likesSyncedKey);
+  if (!ref.mounted) return;
   final last = lastRaw == null
       ? null
       : DateTime.tryParse(lastRaw.replaceAll('"', ''));
@@ -773,15 +798,18 @@ final librarySyncProvider = FutureProvider<void>((ref) async {
     } on Object catch (error) {
       AppLogger.instance.warn('лайки не синхронизировались: $error');
     }
+    if (!ref.mounted) return;
     // Если часть пачек не разрешилась, отметку не ставим: иначе недостающие
     // лайки не доберутся ещё сутки.
     final complete =
-        source.lastLikesExpected == 0 || likes >= source.lastLikesExpected;
+        source.lastLikesOk &&
+        (source.lastLikesExpected == 0 || likes >= source.lastLikesExpected);
     if (likes > 0 && complete) {
       await services.db.settingsDao.setValue(
         _likesSyncedKey,
         DateTime.now().toIso8601String(),
       );
+      if (!ref.mounted) return;
       ref.invalidate(collectionProvider);
     } else if (likes > 0) {
       AppLogger.instance.warn(
@@ -796,6 +824,7 @@ final librarySyncProvider = FutureProvider<void>((ref) async {
   final lastDislikesRaw = await services.db.settingsDao.value(
     _dislikesSyncedKey,
   );
+  if (!ref.mounted) return;
   final lastDislikes = lastDislikesRaw == null
       ? null
       : DateTime.tryParse(lastDislikesRaw.replaceAll('"', ''));
@@ -808,10 +837,14 @@ final librarySyncProvider = FutureProvider<void>((ref) async {
         source: source,
         db: services.db,
       );
-      await services.db.settingsDao.setValue(
-        _dislikesSyncedKey,
-        DateTime.now().toIso8601String(),
-      );
+      if (!ref.mounted) return;
+      if (source.lastDislikesOk) {
+        await services.db.settingsDao.setValue(
+          _dislikesSyncedKey,
+          DateTime.now().toIso8601String(),
+        );
+      }
+      if (!ref.mounted) return;
       if (dislikes > 0) ref.invalidate(collectionProvider);
     } on Object catch (error) {
       AppLogger.instance.warn('«Нелюбимое» не синхронизировалось: $error');
@@ -819,8 +852,10 @@ final librarySyncProvider = FutureProvider<void>((ref) async {
   }
 
   // Плейлисты — отдельно: падение одного не должно отменять лайки.
+  if (!ref.mounted) return;
   try {
     final lists = await importYandexPlaylists(source: source, db: services.db);
+    if (!ref.mounted) return;
     AppLogger.instance.info('коллекция: $likes лайков, $lists плейлистов');
     ref.invalidate(playlistsProvider);
   } on Object catch (error) {
@@ -870,6 +905,7 @@ final playlistProvider = FutureProvider.autoDispose
                     row.title,
                     row.artist,
                     row.artistRemoteIds,
+                    allArtists: row.artists,
                   ))
                     row,
               ]
@@ -887,11 +923,15 @@ Future<void> reimportPlaylistsOnce(WidgetRef ref) async {
   final marker = await services.db.settingsDao.value('playlists_v5_done');
   if (marker != null) return;
   final source = services.yandex;
-  if (source == null) return;
+  if (source == null || !source.auth.isReady) return;
   try {
-    await importYandexPlaylists(source: source, db: services.db);
+    final res = await _importYandexPlaylistsInternal(
+      source: source,
+      db: services.db,
+    );
+    if (!res.complete) return;
     await services.db.settingsDao.setValue('playlists_v5_done', '1');
-    ref.invalidate(playlistsProvider);
+    if (ref.context.mounted) ref.invalidate(playlistsProvider);
   } on Object {
     // Офлайн или отказ — попробуем при следующем запуске.
   }
@@ -911,6 +951,7 @@ Future<int> importYandexLikes({
   // Лайки, снятые здесь, но не снятые в Яндексе: сначала пробуем снять ещё
   // раз, а оставшиеся не даём импорту вернуть обратно.
   final pending = await PendingUnlikes.retry(db, source);
+  final unsyncedLocal = await db.libraryDao.unsyncedLocalIds();
   final all = await source.likedTracks();
   final entries = [
     for (final entry in all)
@@ -921,6 +962,7 @@ Future<int> importYandexLikes({
   await db.transaction(() async {
     for (final entry in entries) {
       final ingested = await db.tracksDao.ingest(entry.track);
+      if (unsyncedLocal.contains(ingested.localTrackId)) continue;
       await db.libraryDao.setLike(
         ingested.localTrackId,
         1,
@@ -1049,8 +1091,19 @@ Future<int> importYandexPlaylists({
   required YandexSource? source,
   required AppDatabase db,
   int limit = 50,
+}) async =>
+    (await _importYandexPlaylistsInternal(
+      source: source,
+      db: db,
+      limit: limit,
+    )).count;
+
+Future<({int count, bool complete})> _importYandexPlaylistsInternal({
+  required YandexSource? source,
+  required AppDatabase db,
+  int limit = 50,
 }) async {
-  if (source == null) return 0;
+  if (source == null) return (count: 0, complete: false);
 
   // Сеть держим вне транзакции: под замком БД на время запроса остальные
   // чтения встают на секунды.
@@ -1061,7 +1114,8 @@ Future<int> importYandexPlaylists({
   // Один из списков не пришёл — удалять «пропавшие» плейлисты нельзя.
   final complete = own != null && liked != null;
   final summaries = <PlaylistSummary>[...?own, ...?liked];
-  for (final summary in summaries.take(limit)) {
+  final target = summaries.take(limit).toList();
+  for (final summary in target) {
     final snapshot = await source.getPlaylist(summary.remotePlaylistId);
     if (snapshot != null) snapshots.add(snapshot);
   }
@@ -1080,7 +1134,10 @@ Future<int> importYandexPlaylists({
       for (final summary in summaries) 'yandex:${summary.remotePlaylistId}',
     });
   }
-  return snapshots.length;
+  return (
+    count: snapshots.length,
+    complete: complete && snapshots.length == target.length,
+  );
 }
 
 final class DatabaseInfo {

@@ -11,6 +11,7 @@ import '../../../core/sources/source_dto.dart';
 import '../../../features/player/player_snapshot.dart';
 import '../../../l10n/app_localizations.dart';
 import '../../library/ui/collection_screen.dart' show SectionHeader;
+import '../../library/track_list_text.dart';
 import '../../../router/player_launch.dart';
 import '../../../router/routes.dart';
 import '../../../sources/yandex/yandex_source.dart';
@@ -20,6 +21,7 @@ import '../../../widgets/pressable.dart';
 import '../../../widgets/remote_track_actions.dart';
 import '../../../widgets/track_cover.dart';
 import '../../../widgets/expressive_loader.dart';
+import '../../../widgets/play_shuffle_row.dart';
 
 /// Проигрывание пачки удалённых треков: свести в базу, поставить очередь,
 /// открыть плеер. Одно место на все карточки каталога.
@@ -713,6 +715,15 @@ class _AlbumScreenState extends ConsumerState<AlbumScreen> {
                   title: value.title,
                   controller: _scroll,
                   revealAt: 210,
+                  actions: [
+                    if (value.tracks.isNotEmpty)
+                      IconButton(
+                        tooltip: l.trackListCopy,
+                        icon: const Icon(Icons.content_copy_rounded),
+                        onPressed: () =>
+                            copyRemoteTrackList(context, value.tracks),
+                      ),
+                  ],
                 ),
               ),
             ],
@@ -876,33 +887,22 @@ class _ChartScreenState extends ConsumerState<ChartScreen> {
                     children: [
                       SectionHeader(title: l.collectionCount(entries.length)),
                       const SizedBox(height: 10),
-                      Row(
-                        children: [
-                          FilledButton.icon(
-                            onPressed: () => playRemoteTracks(
-                              context,
-                              ref,
-                              [for (final entry in entries) entry.track],
-                              kind: 'chart',
-                              title: l.discoverChart,
-                            ),
-                            icon: const Icon(Icons.play_arrow_rounded),
-                            label: Text(l.collectionPlayAll),
-                          ),
-                          const SizedBox(width: 10),
-                          OutlinedButton.icon(
-                            onPressed: () => playRemoteTracks(
-                              context,
-                              ref,
-                              [for (final entry in entries) entry.track],
-                              kind: 'chart',
-                              title: l.discoverChart,
-                              shuffle: true,
-                            ),
-                            icon: const Icon(Icons.shuffle_rounded),
-                            label: Text(l.collectionShuffleAll),
-                          ),
-                        ],
+                      PlayShuffleRow(
+                        onPlay: () => playRemoteTracks(
+                          context,
+                          ref,
+                          [for (final entry in entries) entry.track],
+                          kind: 'chart',
+                          title: l.discoverChart,
+                        ),
+                        onShuffle: () => playRemoteTracks(
+                          context,
+                          ref,
+                          [for (final entry in entries) entry.track],
+                          kind: 'chart',
+                          title: l.discoverChart,
+                          shuffle: true,
+                        ),
                       ),
                     ],
                   ),

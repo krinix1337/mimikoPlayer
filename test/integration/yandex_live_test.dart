@@ -182,4 +182,23 @@ void main() {
     expect(WaveSettings.diversityValues, contains(settings.diversity));
     expect(WaveSettings.languageValues, contains(settings.language));
   });
+
+  test('чарт России отдаёт треки с позициями', () async {
+    final entries = await source.chart();
+
+    expect(entries, isNotEmpty);
+    expect(entries.first.position, greaterThan(0));
+    expect(entries.first.track.title, isNotEmpty);
+    expect(entries.first.track.artists, isNotEmpty);
+  });
+
+  test('альбом целиком загружается через album(albumId)', () async {
+    final releases = await source.newReleases(limit: 3);
+    expect(releases, isNotEmpty);
+
+    final full = await source.album(releases.first.remoteId);
+    expect(full, isNotNull);
+    expect(full!.title, isNotEmpty);
+    expect(full.tracks, isNotEmpty);
+  });
 }

@@ -48,28 +48,50 @@ class SoundCloudApi {
   final Dio _dio;
   String? _clientId;
   Future<String?>? _resolving;
+  String? _resolvingForStaleId;
 
   SourceId get sourceId => SourceId.soundcloud;
 
   Future<String?> ensureClientId({bool force = false}) {
     if (!force && _clientId != null) return Future.value(_clientId);
-    if (!force && _resolving != null) return _resolving!;
-    final future = _resolveClientId().whenComplete(() => _resolving = null);
+    if (_resolving != null) {
+      if (!force || _clientId == null) return _resolving!;
+    }
+    if (force) _clientId = null;
+    late final Future<String?> future;
+    future = _resolveClientId().whenComplete(() {
+      if (identical(_resolving, future)) {
+        _resolving = null;
+        _resolvingForStaleId = null;
+      }
+    });
     _resolving = future;
     return future;
   }
 
+  Future<String?> _refreshClientId(String staleId) {
+    if (_clientId != null && _clientId != staleId) {
+      return Future.value(_clientId);
+    }
+    if (_resolving != null && _resolvingForStaleId == staleId) {
+      return _resolving!;
+    }
+    _clientId = null;
+    _resolvingForStaleId = staleId;
+    return ensureClientId(force: true);
+  }
+
   Future<String?> _resolveClientId() async {
     // Запасной ключ пробуем первым: на сетях с DPI сайт SoundCloud не
-    // открывается, а api-v2 доступен. Проверка занимает один лёгкий запрос.
+    // открывается, а api-v2 доступен. Непроверенный ключ не кэшируем.
     final fallback = await _verifyClientId(_fallbackClientId);
-    if (fallback == true || fallback == null) {
+    if (fallback == true) {
       _clientId = _fallbackClientId;
       return _clientId;
     }
 
     final extracted = await _extractClientId();
-    if (extracted != null && await _verifyClientId(extracted) != false) {
+    if (extracted != null && await _verifyClientId(extracted) == true) {
       _clientId = extracted;
       AppLogger.instance.info('soundcloud: client_id получен с сайта');
       return extracted;
@@ -190,8 +212,7 @@ class SoundCloudApi {
     final reply = await _send(uri.toString());
     if (reply.isOk) return reply;
     if (retry && _shouldRefresh(reply.failure!)) {
-      _clientId = null;
-      if (await ensureClientId(force: true) != null) {
+      if (await _refreshClientId(id) != null) {
         return resolveMedia(
           transcodingUrl,
           trackAuthorization: trackAuthorization,
@@ -218,8 +239,7 @@ class SoundCloudApi {
     if (reply.isOk) return reply;
     final failure = reply.failure!;
     if (retry && _shouldRefresh(failure)) {
-      _clientId = null;
-      final fresh = await ensureClientId(force: true);
+      final fresh = await _refreshClientId(id);
       if (fresh != null) return _get(path, query: query, retry: false);
     }
     return reply;

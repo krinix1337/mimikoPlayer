@@ -151,13 +151,35 @@ class StreamsDao implements ResolutionStore {
     SourceId source,
     Quality quality,
   ) async {
-    final row =
-        await (_db.select(_db.streamResolutions)
-              ..where((t) => t.localTrackId.equals(localTrackId))
-              ..where((t) => t.source.equals(source.wire))
-              ..where((t) => t.quality.equals(quality.wire))
-              ..limit(1))
-            .getSingleOrNull();
+    final StreamResolution? row;
+    if (quality == Quality.auto) {
+      final rows =
+          await (_db.select(_db.streamResolutions)
+                ..where((t) => t.localTrackId.equals(localTrackId))
+                ..where((t) => t.source.equals(source.wire)))
+              .get();
+      if (rows.isEmpty) return null;
+      final now = DateTime.now();
+      rows.sort((a, b) {
+        final aValid = a.expiresAt.isAfter(now);
+        final bValid = b.expiresAt.isAfter(now);
+        if (aValid != bValid) return bValid ? 1 : -1;
+        final qCmp = _qualityRank(
+          Quality.fromWire(b.quality),
+        ).compareTo(_qualityRank(Quality.fromWire(a.quality)));
+        if (qCmp != 0) return qCmp;
+        return b.expiresAt.compareTo(a.expiresAt);
+      });
+      row = rows.first;
+    } else {
+      row =
+          await (_db.select(_db.streamResolutions)
+                ..where((t) => t.localTrackId.equals(localTrackId))
+                ..where((t) => t.source.equals(source.wire))
+                ..where((t) => t.quality.equals(quality.wire))
+                ..limit(1))
+              .getSingleOrNull();
+    }
     if (row == null) return null;
 
     final target = row.targetKind == 'file'
@@ -178,6 +200,14 @@ class StreamsDao implements ResolutionStore {
       fromCache: true,
     );
   }
+
+  static int _qualityRank(Quality q) => switch (q) {
+    Quality.lossless => 4,
+    Quality.high => 3,
+    Quality.normal => 2,
+    Quality.low => 1,
+    Quality.auto => 0,
+  };
 
   @override
   Future<void> put(ResolvedPlayback playback) {

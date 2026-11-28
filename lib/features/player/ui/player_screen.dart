@@ -17,12 +17,14 @@ import '../../../l10n/app_localizations.dart';
 import '../../../router/routes.dart';
 import '../../../theme/app_motion.dart';
 import '../../../wave_providers.dart';
+import '../../../widgets/expandable_bottom_sheet.dart';
 import '../../../widgets/expressive_loader.dart';
 import '../../../widgets/pressable.dart';
 import '../../../widgets/track_badges.dart';
 import '../../../widgets/track_cover.dart';
 import '../../../widgets/wavy_slider.dart';
 import '../../../widgets/track_tile.dart';
+import '../../../widgets/source_label.dart';
 import '../player_snapshot.dart';
 
 /// Полный экран плеера: вне нижней навигации, с кнопкой «назад».
@@ -38,7 +40,7 @@ class PlayerScreen extends ConsumerStatefulWidget {
 }
 
 class _PlayerScreenState extends ConsumerState<PlayerScreen>
-    with SingleTickerProviderStateMixin {
+    with TickerProviderStateMixin {
   double _swipeDirection = 1;
 
   /// Смещение обложки под пальцем: соседний трек въезжает вместе с ним.
@@ -391,9 +393,12 @@ double _artworkRadius(BuildContext context, double artSize) {
 /// Размер обложки в плеере: чуть крупнее на широких экранах, без переполнения
 /// на узких.
 double _artworkSize(BuildContext context, double availableHeight) {
-  final byWidth = (MediaQuery.sizeOf(context).width - 56).clamp(220.0, 340.0);
-  // Под обложкой ещё название, артист и бейджи — примерно 170 dp.
-  final byHeight = (availableHeight - 170).clamp(170.0, 340.0);
+  final byWidth = (MediaQuery.sizeOf(context).width - 56).clamp(160.0, 340.0);
+  // Под обложкой название, артист, бейджи и плашка источника:
+  // резерв растёт пропорционально системному масштабу шрифта.
+  final reserved = (92 + MediaQuery.textScalerOf(context).scale(156))
+      .ceilToDouble();
+  final byHeight = (availableHeight - reserved).clamp(80.0, 340.0);
   return (byWidth < byHeight ? byWidth : byHeight).toDouble();
 }
 
@@ -510,7 +515,7 @@ class _Artwork extends ConsumerWidget {
               cover
             else
               Hero(tag: coverHeroTag(current.localTrackId), child: cover),
-            const SizedBox(height: 28),
+            SizedBox(height: artSize < 220 ? 10 : 28),
             // Тап по названию — альбом трека, как в Яндексе.
             GestureDetector(
               behavior: HitTestBehavior.opaque,
@@ -528,6 +533,8 @@ class _Artwork extends ConsumerWidget {
                   Text(
                     current.artist,
                     textAlign: TextAlign.center,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
                     style: theme.textTheme.bodyLarge?.copyWith(
                       color: theme.colorScheme.onSurfaceVariant,
                     ),
@@ -544,17 +551,7 @@ class _Artwork extends ConsumerWidget {
                 const SizedBox(height: 12),
               // Та же строка, что у играющего трека: при свайпе источник
               // виден сразу, вместе с обложкой и названием.
-              ConstrainedBox(
-                constraints: const BoxConstraints(minHeight: 44),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    _SourceBadge(trackId: current.localTrackId, live: false),
-                    const SizedBox(width: 4),
-                    _DownloadButton(trackId: current.localTrackId),
-                  ],
-                ),
-              ),
+              _SourceAndDownloadBar(trackId: current.localTrackId, live: false),
             ] else ...[
               if (ref.watch(
                 playerSnapshotProviderValue.select(
@@ -566,23 +563,36 @@ class _Artwork extends ConsumerWidget {
                 const SizedBox(height: 10),
               ] else
                 const SizedBox(height: 12),
-              ConstrainedBox(
-                constraints: const BoxConstraints(minHeight: 44),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    _SourceBadge(trackId: current.localTrackId),
-                    const SizedBox(width: 4),
-                    _DownloadButton(trackId: current.localTrackId),
-                  ],
-                ),
-              ),
+              _SourceAndDownloadBar(trackId: current.localTrackId, live: true),
             ],
           ],
         ),
       ),
     );
   }
+}
+
+class _SourceAndDownloadBar extends StatelessWidget {
+  const _SourceAndDownloadBar({required this.trackId, required this.live});
+
+  final String trackId;
+  final bool live;
+
+  @override
+  Widget build(BuildContext context) => ConstrainedBox(
+        constraints: const BoxConstraints(minHeight: 44),
+        child: FittedBox(
+          fit: BoxFit.scaleDown,
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              _SourceBadge(trackId: trackId, live: live),
+              const SizedBox(width: 4),
+              _DownloadButton(trackId: trackId),
+            ],
+          ),
+        ),
+      );
 }
 
 /// Плеер лежит поверх вкладок, а альбом — внутри них: сначала закрываем
@@ -732,13 +742,16 @@ class _ProgressState extends ConsumerState<_Progress> {
             value: value.clamp(0.0, 1.0),
             playing: playing,
             onChanged: total == 0 ? null : (v) => setState(() => _drag = v),
+            onChangeCancel: () {
+              if (mounted) setState(() => _drag = null);
+            },
             onChangeEnd: total == 0
                 ? null
                 : (v) {
                     ref
                         .read(playbackControllerProvider)
                         .seek(Duration(milliseconds: (v * total).round()));
-                    setState(() => _drag = null);
+                    if (mounted) setState(() => _drag = null);
                   },
           ),
           Padding(
@@ -805,64 +818,81 @@ class _Controls extends ConsumerWidget {
     );
     return Padding(
       padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-        // По три кнопки с каждой стороны: иначе play съезжал с центра.
-        children: [
-          _ControlButton(
-            active: disliked,
-            icon: disliked
-                ? Icons.thumb_down_alt_rounded
-                : Icons.thumb_down_alt_outlined,
-            tooltip: disliked ? l.feedbackUndislike : l.feedbackDislike,
-            onPressed: () => _toggleFeedback(context, ref, disliked ? 0 : -1),
-          ),
-          _ControlButton(
-            active: shuffle == PlaybackShuffle.shuffled,
-            icon: shuffle == PlaybackShuffle.shuffled
-                ? Icons.shuffle_rounded
-                : Icons.shuffle_outlined,
-            tooltip: l.collectionShuffleAll,
-            onPressed: () => controller.setShuffle(
-              shuffle == PlaybackShuffle.shuffled
-                  ? PlaybackShuffle.ordered
-                  : PlaybackShuffle.shuffled,
-            ),
-          ),
-          _ControlButton(
-            icon: Icons.skip_previous_rounded,
-            size: 30,
-            tonal: true,
-            tooltip: l.commonPrevious,
-            onPressed: controller.skipPrevious,
-          ),
-          _PlayToggle(
-            playing: playing,
-            busy: busy,
-            onToggle: controller.togglePlay,
-          ),
-          _ControlButton(
-            icon: Icons.skip_next_rounded,
-            size: 30,
-            tonal: true,
-            tooltip: l.commonNext,
-            onPressed: controller.skipNext,
-          ),
-          _ControlButton(
-            active: repeat != PlaybackRepeat.none,
-            icon: _repeatIcon(repeat),
-            tooltip: l.playerRepeat,
-            onPressed: () => controller.setRepeat(_nextRepeat(repeat)),
-          ),
-          _ControlButton(
-            active: liked,
-            icon: liked
-                ? Icons.favorite_rounded
-                : Icons.favorite_outline_rounded,
-            tooltip: liked ? l.commonUnlike : l.commonLike,
-            onPressed: () => _toggleFeedback(context, ref, liked ? 0 : 1),
-          ),
-        ],
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          // Суммарная ширина 7 кнопок (4×42 + 2×54 + 92) = 368 px: на >= 400 dp
+          // сохраняем точный размер M3 Expressive, а на узких 360 dp — мягко масштабируем.
+          final scale = constraints.maxWidth >= 368
+              ? 1.0
+              : (constraints.maxWidth / 372).clamp(0.75, 1.0);
+          return Row(
+            mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+            // По три кнопки с каждой стороны: иначе play съезжал с центра.
+            children: [
+              _ControlButton(
+                scale: scale,
+                active: disliked,
+                icon: disliked
+                    ? Icons.thumb_down_alt_rounded
+                    : Icons.thumb_down_alt_outlined,
+                tooltip: disliked ? l.feedbackUndislike : l.feedbackDislike,
+                onPressed: () =>
+                    _toggleFeedback(context, ref, disliked ? 0 : -1),
+              ),
+              _ControlButton(
+                scale: scale,
+                active: shuffle == PlaybackShuffle.shuffled,
+                icon: shuffle == PlaybackShuffle.shuffled
+                    ? Icons.shuffle_rounded
+                    : Icons.shuffle_outlined,
+                tooltip: l.collectionShuffleAll,
+                onPressed: () => controller.setShuffle(
+                  shuffle == PlaybackShuffle.shuffled
+                      ? PlaybackShuffle.ordered
+                      : PlaybackShuffle.shuffled,
+                ),
+              ),
+              _ControlButton(
+                scale: scale,
+                icon: Icons.skip_previous_rounded,
+                size: 30,
+                tonal: true,
+                tooltip: l.commonPrevious,
+                onPressed: controller.skipPrevious,
+              ),
+              _PlayToggle(
+                scale: scale,
+                playing: playing,
+                busy: busy,
+                onToggle: controller.togglePlay,
+              ),
+              _ControlButton(
+                scale: scale,
+                icon: Icons.skip_next_rounded,
+                size: 30,
+                tonal: true,
+                tooltip: l.commonNext,
+                onPressed: controller.skipNext,
+              ),
+              _ControlButton(
+                scale: scale,
+                active: repeat != PlaybackRepeat.none,
+                icon: _repeatIcon(repeat),
+                tooltip: l.playerRepeat,
+                onPressed: () => controller.setRepeat(_nextRepeat(repeat)),
+              ),
+              _ControlButton(
+                scale: scale,
+                active: liked,
+                icon: liked
+                    ? Icons.favorite_rounded
+                    : Icons.favorite_outline_rounded,
+                tooltip: liked ? l.commonUnlike : l.commonLike,
+                onPressed: () => _toggleFeedback(context, ref, liked ? 0 : 1),
+              ),
+            ],
+          );
+        },
       ),
     );
   }
@@ -915,6 +945,7 @@ class _ControlButton extends StatelessWidget {
     this.size = 26,
     this.active = false,
     this.tonal = false,
+    this.scale = 1.0,
   });
 
   final IconData icon;
@@ -926,6 +957,7 @@ class _ControlButton extends StatelessWidget {
   /// Тональный контейнер (назад/вперёд) — как кнопки по бокам от play в
   /// M3 Expressive.
   final bool tonal;
+  final double scale;
 
   @override
   Widget build(BuildContext context) {
@@ -940,19 +972,19 @@ class _ControlButton extends StatelessWidget {
       child: AnimatedContainer(
         duration: motion.micro(220),
         curve: Curves.easeOutCubic,
-        width: tonal ? 54 : 42,
-        height: tonal ? 54 : 42,
+        width: (tonal ? 54 : 42) * scale,
+        height: (tonal ? 54 : 42) * scale,
         decoration: BoxDecoration(
           color: !filled
               ? Colors.transparent
               : active
               ? scheme.primary.withValues(alpha: 0.22)
               : scheme.onSurface.withValues(alpha: 0.10),
-          borderRadius: BorderRadius.circular(tonal ? 18 : 21),
+          borderRadius: BorderRadius.circular((tonal ? 18 : 21) * scale),
         ),
         child: Icon(
           icon,
-          size: size,
+          size: size * scale,
           color: active ? scheme.primary : scheme.onSurface,
         ),
       ),
@@ -967,11 +999,13 @@ class _PlayToggle extends StatelessWidget {
     required this.playing,
     required this.busy,
     required this.onToggle,
+    this.scale = 1.0,
   });
 
   final bool playing;
   final bool busy;
   final VoidCallback onToggle;
+  final double scale;
 
   @override
   Widget build(BuildContext context) {
@@ -985,11 +1019,11 @@ class _PlayToggle extends StatelessWidget {
       child: AnimatedContainer(
         duration: motion.morph,
         curve: Curves.easeOutBack,
-        width: playing ? 78 : 92,
-        height: 78,
+        width: (playing ? 78 : 92) * scale,
+        height: 78 * scale,
         decoration: BoxDecoration(
           color: scheme.primary,
-          borderRadius: BorderRadius.circular(playing ? 39 : 26),
+          borderRadius: BorderRadius.circular((playing ? 39 : 26) * scale),
           boxShadow: [
             BoxShadow(
               color: scheme.primary.withValues(alpha: 0.3),
@@ -1007,14 +1041,14 @@ class _PlayToggle extends StatelessWidget {
           child: busy
               ? SizedBox(
                   key: const ValueKey('busy'),
-                  width: 40,
-                  height: 40,
+                  width: 40 * scale,
+                  height: 40 * scale,
                   child: ExpressiveLoader(color: scheme.onPrimary),
                 )
               : Icon(
                   playing ? Icons.pause_rounded : Icons.play_arrow_rounded,
                   key: ValueKey(playing),
-                  size: 40,
+                  size: 40 * scale,
                   color: scheme.onPrimary,
                 ),
         ),
@@ -1090,7 +1124,7 @@ class _SourceBadge extends ConsumerWidget {
     if (source == null && !state.$3) return const SizedBox.shrink();
     final (icon, name) = switch (source) {
       SourceId.yandex => (Icons.music_note_rounded, l.sourceYandex),
-      SourceId.soundcloud => (Icons.cloud_rounded, 'SoundCloud'),
+      SourceId.soundcloud => (Icons.cloud_rounded, l.waveModeSoundCloud),
       SourceId.local => (Icons.offline_pin_rounded, l.collectionDownloaded),
       _ => (Icons.help_outline_rounded, l.issueUnknown),
     };
@@ -1214,40 +1248,38 @@ class _IssueBanner extends StatelessWidget {
   }
 }
 
-Future<void> showQueueSheet(BuildContext context) => showModalBottomSheet<void>(
-  useRootNavigator: true,
+Future<void> showQueueSheet(BuildContext context) => showExpandableBottomSheet<void>(
   context: context,
-  isScrollControlled: true,
-  useSafeArea: true,
-  backgroundColor: Theme.of(context).colorScheme.surfaceContainerHigh,
-  // Список уходит под закреплённую шапку и не должен вылезать за
-  // скруглённые углы листа.
-  clipBehavior: Clip.antiAlias,
-  builder: (context) => const _QueueSheet(),
+  headerBuilder: (context) => const _QueueHeader(),
+  bodyBuilder: (context, scroll) => _QueueSheetBody(scroll: scroll),
 );
 
-class _QueueSheet extends ConsumerStatefulWidget {
-  const _QueueSheet();
+class _QueueSheetBody extends ConsumerStatefulWidget {
+  const _QueueSheetBody({required this.scroll});
+
+  final ScrollController scroll;
 
   @override
-  ConsumerState<_QueueSheet> createState() => _QueueSheetState();
+  ConsumerState<_QueueSheetBody> createState() => _QueueSheetBodyState();
 }
 
-class _QueueSheetState extends ConsumerState<_QueueSheet> {
+class _QueueSheetBodyState extends ConsumerState<_QueueSheetBody> {
   /// Строка текущего трека: к ней лист прокручивается при открытии.
   final GlobalKey _currentRow = GlobalKey();
   bool _scrolledToCurrent = false;
+  bool _loadingMore = false;
+  List<CollectionRow>? _cachedRows;
 
   /// В длинной очереди текущий трек мог стоять пятисотым, а лист всегда
   /// открывался на первом. Сначала прыгаем примерно (строки строятся лениво),
   /// потом доводим точно по ключу строки.
-  void _revealCurrent(ScrollController scroll, int current) {
+  void _revealCurrent(int current) {
     if (_scrolledToCurrent || current <= 0) return;
     _scrolledToCurrent = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted || !scroll.hasClients) return;
-      final position = scroll.position;
-      scroll.jumpTo(
+      if (!mounted || !widget.scroll.hasClients) return;
+      final position = widget.scroll.position;
+      widget.scroll.jumpTo(
         (current * 58.0).clamp(0.0, position.maxScrollExtent).toDouble(),
       );
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -1258,131 +1290,94 @@ class _QueueSheetState extends ConsumerState<_QueueSheet> {
     });
   }
 
-  /// Высоты листа: половина экрана и почти весь экран. Ниже [_minSize]
-  /// лист закрывается.
-  static const double _minSize = 0.32;
-  static const double _halfSize = 0.58;
-  static const double _fullSize = 0.96;
-
-  final DraggableScrollableController _sheet = DraggableScrollableController();
-
-  @override
-  void dispose() {
-    _sheet.dispose();
-    super.dispose();
-  }
-
-  /// Шапку с полоской тянут как ручку: лист меняет высоту, даже когда
-  /// список прокручен вглубь. Раньше шапка была первой строкой списка и
-  /// уезжала вместе с ним — на весь экран ухватиться было не за что.
-  void _dragHeader(DragUpdateDetails details) {
-    if (!_sheet.isAttached) return;
-    final size = _sheet.pixelsToSize(_sheet.pixels - details.delta.dy);
-    // До самого минимума не доводим: на нём лист закрывается сам, а
-    // закрывать его посреди жеста рано.
-    _sheet.jumpTo(size.clamp(_minSize + 0.02, _fullSize).toDouble());
-  }
-
-  void _releaseHeader(DragEndDetails details) {
-    if (!_sheet.isAttached) return;
-    final velocity = details.primaryVelocity ?? 0;
-    final size = _sheet.size;
-    final double? target;
-    if (velocity > 500) {
-      // Бросок вниз: с полного экрана — на половину, с половины — закрыть.
-      target = size > _halfSize + 0.03 ? _halfSize : null;
-    } else if (velocity < -500) {
-      target = size < _halfSize - 0.03 ? _halfSize : _fullSize;
-    } else if (size < (_minSize + _halfSize) / 2) {
-      target = null;
-    } else {
-      target = size < (_halfSize + _fullSize) / 2 ? _halfSize : _fullSize;
-    }
-    if (target == null) {
-      Navigator.of(context).pop();
-      return;
-    }
+  void _triggerLoadMore() {
+    if (_loadingMore) return;
+    setState(() => _loadingMore = true);
     unawaited(
-      _sheet.animateTo(
-        target,
-        duration: const Duration(milliseconds: 240),
-        curve: Curves.easeOutCubic,
-      ),
+      ref.read(playbackControllerProvider).loadMoreRadio().whenComplete(() {
+        if (mounted) setState(() => _loadingMore = false);
+      }),
     );
   }
 
   @override
   Widget build(BuildContext context) {
     final snapshot = ref.watch(
-      playerSnapshotProviderValue.select((s) => (s.queue, s.index)),
+      playerSnapshotProviderValue.select((s) => (s.queue, s.index, s.isRadio)),
     );
     final l = AppLocalizations.of(context);
     final queue = snapshot.$1;
     final current = snapshot.$2;
+    final isRadio = snapshot.$3;
     final rows = ref.watch(queueRowsProvider(queue));
 
-    return DraggableScrollableSheet(
-      controller: _sheet,
-      expand: false,
-      initialChildSize: _halfSize,
-      minChildSize: _minSize,
-      maxChildSize: _fullSize,
-      snap: true,
-      // Без промежуточной точки бросок вниз с полного экрана пролетал
-      // половину и закрывал лист целиком.
-      snapSizes: const [_halfSize],
-      shouldCloseOnMinExtent: true,
-      builder: (context, scroll) => Column(
-        children: [
-          GestureDetector(
-            behavior: HitTestBehavior.opaque,
-            onVerticalDragUpdate: _dragHeader,
-            onVerticalDragEnd: _releaseHeader,
-            child: _QueueHeader(count: queue.isEmpty ? null : queue.length),
-          ),
-          Expanded(
-            child: switch (rows) {
-              AsyncValue(:final error?) => _QueueNote(
-                controller: scroll,
-                child: Text(l.dbError('$error'), textAlign: TextAlign.center),
-              ),
-              AsyncData() when queue.isEmpty => _QueueNote(
-                controller: scroll,
-                child: Text(l.playerQueueEmpty, textAlign: TextAlign.center),
-              ),
-              AsyncValue(:final value?) => (() {
-                _revealCurrent(scroll, current);
-                return ListView.builder(
-                  controller: scroll,
-                  padding: EdgeInsets.only(
-                    bottom: 8 + MediaQuery.viewPaddingOf(context).bottom,
-                  ),
-                  itemCount: value.length,
-                  itemBuilder: (context, position) => _QueueRow(
-                    key: position == current ? _currentRow : null,
-                    row: value[position],
-                    position: position,
-                    current: position == current,
-                    onTap: () {
-                      // Позиция, а не id: у повтора в плейлисте одна и та же
-                      // строка стоит несколько раз, и поиск по id прыгал
-                      // всегда на первую.
-                      ref
-                          .read(playbackControllerProvider)
-                          .skipToIndex(position);
-                      Navigator.of(context).pop();
-                    },
-                  ),
-                );
-              })(),
-              _ => _QueueNote(
-                controller: scroll,
-                child: const Center(child: ExpressiveLoader()),
-              ),
-            },
-          ),
-        ],
+    if (rows case AsyncValue(:final value?)) {
+      _cachedRows = value;
+    }
+
+    if (rows case AsyncValue(:final error?)) {
+      return _QueueNote(
+        controller: widget.scroll,
+        child: Text(l.dbError('$error'), textAlign: TextAlign.center),
+      );
+    }
+    if (rows is AsyncData && queue.isEmpty) {
+      return _QueueNote(
+        controller: widget.scroll,
+        child: Text(l.playerQueueEmpty, textAlign: TextAlign.center),
+      );
+    }
+    final display = rows.value ?? _cachedRows;
+    if (display == null) {
+      return _QueueNote(
+        controller: widget.scroll,
+        child: const Center(child: ExpressiveLoader()),
+      );
+    }
+
+    _revealCurrent(current);
+    final showFooterLoader = isRadio && _loadingMore;
+    final list = ListView.builder(
+      controller: widget.scroll,
+      padding: EdgeInsets.only(
+        bottom: 8 + MediaQuery.viewPaddingOf(context).bottom,
       ),
+      itemCount: display.length + (showFooterLoader ? 1 : 0),
+      itemBuilder: (context, position) {
+        if (position >= display.length) {
+          return const Padding(
+            padding: EdgeInsets.symmetric(vertical: 16),
+            child: Center(
+              child: SizedBox(width: 24, height: 24, child: ExpressiveLoader()),
+            ),
+          );
+        }
+        return _QueueRow(
+          key: position == current ? _currentRow : null,
+          row: display[position],
+          position: position,
+          current: position == current,
+          onTap: () {
+            // Позиция, а не id: у повтора в плейлисте одна и та же строка
+            // стоит несколько раз, и поиск по id прыгал всегда на первую.
+            ref.read(playbackControllerProvider).skipToIndex(position);
+            Navigator.of(context).pop();
+          },
+        );
+      },
+    );
+
+    if (!isRadio) return list;
+    return NotificationListener<ScrollNotification>(
+      onNotification: (notification) {
+        if (!_loadingMore &&
+            notification.metrics.pixels > 0 &&
+            notification.metrics.extentAfter < 280) {
+          _triggerLoadMore();
+        }
+        return false;
+      },
+      child: list,
     );
   }
 }
@@ -1402,45 +1397,31 @@ class _QueueNote extends StatelessWidget {
   );
 }
 
-class _QueueHeader extends StatelessWidget {
-  const _QueueHeader({this.count});
-
-  final int? count;
+class _QueueHeader extends ConsumerWidget {
+  const _QueueHeader();
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
+    final count = ref.watch(
+      playerSnapshotProviderValue.select((s) => s.queue.length),
+    );
     final scheme = Theme.of(context).colorScheme;
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 10, 16, 8),
-      child: Column(
-        children: [
-          Container(
-            width: 40,
-            height: 4,
-            decoration: BoxDecoration(
-              color: scheme.onSurfaceVariant.withValues(alpha: 0.4),
-              borderRadius: BorderRadius.circular(2),
-            ),
+    return Row(
+      children: [
+        Expanded(
+          child: Text(
+            AppLocalizations.of(context).playerQueue,
+            style: Theme.of(context).textTheme.titleLarge,
           ),
-          const SizedBox(height: 14),
-          Row(
-            children: [
-              Expanded(
-                child: Text(
-                  AppLocalizations.of(context).playerQueue,
-                  style: Theme.of(context).textTheme.titleLarge,
-                ),
-              ),
-              if (count != null)
-                Text(
-                  '$count',
-                  style: Theme.of(context).textTheme.bodySmall
-                      ?.copyWith(color: scheme.onSurfaceVariant),
-                ),
-            ],
+        ),
+        if (count > 0)
+          Text(
+            '$count',
+            style: Theme.of(
+              context,
+            ).textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
           ),
-        ],
-      ),
+      ],
     );
   }
 }
@@ -1461,6 +1442,7 @@ class _QueueRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final l = AppLocalizations.of(context);
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     return Material(
@@ -1506,7 +1488,9 @@ class _QueueRow extends StatelessWidget {
                     ),
                     const SizedBox(height: 2),
                     Text(
-                      row.artist.isEmpty ? row.source.wire : row.artist,
+                      row.artist.isEmpty
+                          ? sourceLabel(l, row.source)
+                          : row.artist,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: theme.textTheme.bodySmall?.copyWith(

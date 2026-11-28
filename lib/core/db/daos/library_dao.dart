@@ -133,6 +133,15 @@ class LibraryDao {
     return row?.state ?? 0;
   }
 
+  /// Локальные id треков с несинхронизированной отметкой (лайк/дизлайк офлайн),
+  /// чтобы серверный импорт не затирал локальное решение пользователя.
+  Future<Set<String>> unsyncedLocalIds() async {
+    final rows = await (_db.select(
+      _db.likes,
+    )..where((t) => t.syncedToRemote.equals(false))).get();
+    return {for (final row in rows) row.localTrackId};
+  }
+
   /// Локальные id из переданных, помеченные «не рекомендовать».
   Future<Set<String>> dislikedAmong(List<String> trackIds) async {
     if (trackIds.isEmpty) return const {};
@@ -158,9 +167,10 @@ class LibraryDao {
   Future<Map<String, String>> _coverOverrides() async {
     final rows = await (_db.select(
       _db.appSettings,
-    )..where((t) => t.key.like('$_coverKeyPrefix%'))).get();
+    )..where((t) => t.key.like('playlist%:%'))).get();
     final result = <String, String>{};
     for (final row in rows) {
+      if (!row.key.startsWith(_coverKeyPrefix)) continue;
       try {
         final value = jsonDecode(row.valueJson);
         if (value is String && value.isNotEmpty) {
@@ -254,32 +264,53 @@ class LibraryDao {
               ..where((t) => t.playlistId.isIn(missing))
               ..orderBy([(t) => OrderingTerm.asc(t.position)]))
             .get();
-    final firstTrack = <String, String>{};
+    final tracksByPlaylist = <String, List<String>>{};
+    final allTrackIds = <String>{};
     for (final link in links) {
-      firstTrack.putIfAbsent(link.playlistId, () => link.localTrackId);
+      final list = tracksByPlaylist.putIfAbsent(link.playlistId, () => []);
+      if (list.length < 4) {
+        list.add(link.localTrackId);
+        allTrackIds.add(link.localTrackId);
+      }
     }
-    if (firstTrack.isEmpty) return overviews;
+    if (allTrackIds.isEmpty) return overviews;
 
-    final tracks = {
-      for (final track in await _db.tracksDao.byIdList(
-        firstTrack.values.toList(),
-      ))
-        track.id: track.coverUrl,
-    };
-    return [
-      for (final overview in overviews)
-        if (overview.coverUrl == null && firstTrack[overview.id] != null)
-          PlaylistOverview(
-            id: overview.id,
-            title: overview.title,
-            kind: overview.kind,
-            source: overview.source,
-            coverUrl: tracks[firstTrack[overview.id]],
-            trackCount: overview.trackCount,
-          )
-        else
-          overview,
-    ];
+    final trackIdList = allTrackIds.toList();
+    final localCovers = await _localCovers(trackIdList);
+    final trackCovers = <String, String>{};
+    for (final track in await _db.tracksDao.byIdList(trackIdList)) {
+      final cover = track.coverUrl?.isNotEmpty == true
+          ? track.coverUrl
+          : localCovers[track.id];
+      if (cover != null && cover.isNotEmpty) {
+        trackCovers[track.id] = cover;
+      }
+    }
+    String? pickCover(String playlistId) {
+      for (final id in tracksByPlaylist[playlistId] ?? const <String>[]) {
+        final cover = trackCovers[id];
+        if (cover != null && cover.isNotEmpty) return cover;
+      }
+      return null;
+    }
+
+    final resolved = <PlaylistOverview>[];
+    for (final overview in overviews) {
+      final cover = overview.coverUrl ?? pickCover(overview.id);
+      resolved.add(
+        cover == overview.coverUrl
+            ? overview
+            : PlaylistOverview(
+                id: overview.id,
+                title: overview.title,
+                kind: overview.kind,
+                source: overview.source,
+                coverUrl: cover,
+                trackCount: overview.trackCount,
+              ),
+      );
+    }
+    return resolved;
   }
 
   /// Аватар из карточки артиста: у старых строк coverUrl пустой, потому что
@@ -315,6 +346,7 @@ class LibraryDao {
       for (final track in await _db.tracksDao.byIdList(ids)) track.id: track,
     };
     final artists = await mainArtistNames(ids);
+    final allArtists = await artistNamesForTracks(ids);
     final artistRemoteIds = await artistRemoteIdsForTracks(ids);
     final localCovers = await _localCovers(ids);
 
@@ -325,6 +357,7 @@ class LibraryDao {
             localTrackId: id,
             title: track.title,
             artist: artists[id] ?? '',
+            artists: allArtists[id] ?? const [],
             artistRemoteIds: artistRemoteIds[id] ?? const [],
             explicitFlag: track.explicitFlag,
             coverUrl: track.coverUrl,
@@ -370,6 +403,32 @@ class LibraryDao {
       final trackId = row.read(_db.trackArtists.trackId);
       if (trackId == null || result.containsKey(trackId)) continue;
       result[trackId] = row.read(_db.artists.name) ?? '';
+    }
+    return result;
+  }
+
+  /// Все имена артистов трека в порядке позиций — для проверки соавторов в AI-фильтре.
+  Future<Map<String, List<String>>> artistNamesForTracks(
+    List<String> trackIds,
+  ) async {
+    if (trackIds.isEmpty) return const {};
+    final query =
+        _db.selectOnly(_db.trackArtists).join([
+            innerJoin(
+              _db.artists,
+              _db.artists.id.equalsExp(_db.trackArtists.artistId),
+            ),
+          ])
+          ..addColumns([_db.trackArtists.trackId, _db.artists.name])
+          ..where(_db.trackArtists.trackId.isIn(trackIds))
+          ..orderBy([OrderingTerm.asc(_db.trackArtists.position)]);
+
+    final result = <String, List<String>>{};
+    for (final row in await query.get()) {
+      final trackId = row.read(_db.trackArtists.trackId);
+      final name = row.read(_db.artists.name);
+      if (trackId == null || name == null || name.isEmpty) continue;
+      result.putIfAbsent(trackId, () => []).add(name);
     }
     return result;
   }
@@ -524,6 +583,7 @@ class LibraryDao {
       for (final track in await _db.tracksDao.byIdList(ids)) track.id: track,
     };
     final artists = await mainArtistNames(ids);
+    final allArtists = await artistNamesForTracks(ids);
     final artistRemoteIds = await artistRemoteIdsForTracks(ids);
     final localCovers = await _localCovers(ids);
 
@@ -534,6 +594,7 @@ class LibraryDao {
             localTrackId: track.id,
             title: track.title,
             artist: artists[track.id] ?? '',
+            artists: allArtists[track.id] ?? const [],
             artistRemoteIds: artistRemoteIds[track.id] ?? const [],
             explicitFlag: track.explicitFlag,
             coverUrl: track.coverUrl,
@@ -553,6 +614,7 @@ class LibraryDao {
       for (final track in await _db.tracksDao.byIdList(ids)) track.id: track,
     };
     final artists = await mainArtistNames(ids);
+    final allArtists = await artistNamesForTracks(ids);
     final artistRemoteIds = await artistRemoteIdsForTracks(ids);
     final localCovers = await _localCovers(ids);
     return [
@@ -562,6 +624,7 @@ class LibraryDao {
             localTrackId: id,
             title: track.title,
             artist: artists[id] ?? '',
+            artists: allArtists[id] ?? const [],
             artistRemoteIds: artistRemoteIds[id] ?? const [],
             explicitFlag: track.explicitFlag,
             coverUrl: track.coverUrl,
@@ -759,9 +822,10 @@ class LibraryDao {
   /// Удаляет локальные плейлисты, которых больше нет на сервере: иначе
   /// удалённый в другом клиенте плейлист остаётся в коллекции навсегда.
   Future<int> removePlaylistsExcept(Set<String> keepIds) {
-    if (keepIds.isEmpty) return Future.value(0);
     return (_db.delete(_db.playlists)..where(
-          (t) => t.source.equals(SourceId.yandex.wire) & t.id.isNotIn(keepIds),
+          (t) => keepIds.isEmpty
+              ? t.source.equals(SourceId.yandex.wire)
+              : t.source.equals(SourceId.yandex.wire) & t.id.isNotIn(keepIds),
         ))
         .go();
   }
@@ -862,6 +926,7 @@ final class CollectionRow {
     this.coverUrl,
     this.coverPath,
     this.markedAt,
+    this.artists = const [],
     this.artistRemoteIds = const [],
     this.explicitFlag = false,
   });
@@ -869,6 +934,7 @@ final class CollectionRow {
   final String localTrackId;
   final String title;
   final String artist;
+  final List<String> artists;
 
   /// id артистов в их источниках: по ним AI-фильтр сверяется со списком.
   final List<String> artistRemoteIds;

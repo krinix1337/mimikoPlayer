@@ -25,6 +25,7 @@ class ReleaseNotes extends StatelessWidget {
     final sections = <Widget>[];
     var children = <Widget>[];
     var inCard = false;
+    var imageIndex = 0;
     void flush() {
       if (children.isEmpty) return;
       final content = Column(
@@ -167,7 +168,7 @@ class ReleaseNotes extends StatelessWidget {
               // Баннер открывается на весь экран: там его можно
               // приблизить пальцами и рассмотреть мелкий текст.
               child: _ZoomableImage(
-                tag: 'release-image-${children.length}-${source.url}',
+                tag: 'release-image-${imageIndex++}-${source.url}',
                 url: source.url,
                 headers: source.headers,
               ),

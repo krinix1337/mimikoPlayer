@@ -23,6 +23,8 @@ class YandexAuthException implements Exception {
 
 enum _PollKind { token, pending, retryLater, failed }
 
+enum _RefreshOutcome { refreshed, networkError, expired, noRefreshToken }
+
 final class _PollResult {
   const _PollResult(
     this.kind, {
@@ -69,15 +71,17 @@ final class DeviceLogin {
 /// подтверждает код на странице Яндекса (проверено живым запросом,
 /// docs/API_PROBE.md).
 class YandexAuth {
-  YandexAuth(this._dao, this._api)
-    : _oauth = Dio(
-        BaseOptions(
-          connectTimeout: const Duration(seconds: 10),
-          receiveTimeout: const Duration(seconds: 20),
-          headers: const {'User-Agent': AppConfig.userAgent},
-          validateStatus: (status) => status != null && status < 500,
-        ),
-      );
+  YandexAuth(this._dao, this._api, {Dio? oauth})
+    : _oauth =
+          oauth ??
+          Dio(
+            BaseOptions(
+              connectTimeout: const Duration(seconds: 10),
+              receiveTimeout: const Duration(seconds: 20),
+              headers: const {'User-Agent': AppConfig.userAgent},
+              validateStatus: (status) => status != null && status < 500,
+            ),
+          );
 
   static const provider = 'yandex';
 
@@ -92,6 +96,8 @@ class YandexAuth {
   String? _refreshToken;
   DateTime? _tokenExpiresAt;
   String? _avatarUrl;
+  int _loginGeneration = 0;
+  Future<_RefreshOutcome>? _refreshInFlight;
 
   Stream<AuthState> get changes => _changes.stream;
 
@@ -104,41 +110,115 @@ class YandexAuth {
   /// Что-то годное для заголовка? Пустой токен — это «не входился».
   bool get hasUsableToken => _accessToken != null && _accessToken!.isNotEmpty;
 
+  bool get _isTokenExpired {
+    final expiresAt = _tokenExpiresAt;
+    if (expiresAt == null) return false;
+    return !expiresAt.isAfter(DateTime.now().add(const Duration(seconds: 30)));
+  }
+
+  /// Отменяет активный опрос device flow (при закрытии окна входа или повторе).
+  void cancelDeviceLogin() {
+    _loginGeneration++;
+  }
+
   Future<void> restore() async {
     final row = await _dao.load(provider);
     if (row == null || row.accessToken.isEmpty) {
+      _accessToken = null;
+      _refreshToken = row?.refreshToken;
+      _tokenExpiresAt = null;
+      _api.token = null;
       _emit(const AuthNeedsDeviceLogin());
       return;
     }
 
     _accessToken = row.accessToken;
     _refreshToken = row.refreshToken;
+    _tokenExpiresAt = row.expiresAt == null
+        ? null
+        : DateTime.fromMillisecondsSinceEpoch(row.expiresAt!);
     _api.token = row.accessToken;
 
-    if (row.expiresAt != null &&
-        DateTime.fromMillisecondsSinceEpoch(row.expiresAt!)
-            .isBefore(DateTime.now())) {
-      final refreshed = await _refresh();
-      if (!refreshed) {
-        _emit(const AuthExpired());
-        return;
+    var allowRefreshOn401 = true;
+    if (row.expiresAt != null && !_tokenExpiresAt!.isAfter(DateTime.now())) {
+      allowRefreshOn401 = false;
+      final outcome = await _refresh();
+      switch (outcome) {
+        case _RefreshOutcome.refreshed:
+          break;
+        case _RefreshOutcome.networkError:
+          _emit(const AuthFailed('нет связи для обновления токена'));
+          return;
+        case _RefreshOutcome.expired:
+        case _RefreshOutcome.noRefreshToken:
+          _accessToken = null;
+          _api.token = null;
+          _emit(const AuthExpired());
+          return;
       }
     }
 
-    await _loadAccount(row.uid, row.login, row.hasPlus);
+    await _loadAccount(
+      row.uid,
+      row.login,
+      row.hasPlus,
+      allowRefreshOn401: allowRefreshOn401,
+    );
   }
 
   /// Вызывается перед первым сетевым хопом источника.
   Future<void> ensureValid() async {
-    if (!hasUsableToken) {
+    if (!hasUsableToken && _state is! AuthExpired) {
       await restore();
     }
-    if (!hasUsableToken) return;
 
-    if (_state is AuthExpired) {
-      await _refresh();
+    if (_state is AuthExpired || (hasUsableToken && _isTokenExpired)) {
+      if (_refreshToken != null && _refreshToken!.isNotEmpty) {
+        final outcome = await _refresh();
+        if (outcome == _RefreshOutcome.refreshed) {
+          final row = await _dao.load(provider);
+          await _loadAccount(
+            row?.uid,
+            row?.login,
+            row?.hasPlus ?? false,
+            allowRefreshOn401: false,
+          );
+          return;
+        }
+        if (outcome == _RefreshOutcome.networkError) {
+          _emit(const AuthFailed('нет связи для обновления токена'));
+          return;
+        }
+        return;
+      }
     }
+
+    if (!hasUsableToken) return;
     await retryIfFailed();
+  }
+
+  /// Пробует обновить токен после ответа HTTP 401/402 в рантайме.
+  Future<bool> refreshAfterUnauthorized() async {
+    if (_refreshToken == null || _refreshToken!.isEmpty) {
+      _accessToken = null;
+      _api.token = null;
+      _emit(const AuthExpired());
+      return false;
+    }
+    final outcome = await _refresh();
+    if (outcome == _RefreshOutcome.refreshed) {
+      final row = await _dao.load(provider);
+      return await _loadAccount(
+        row?.uid,
+        row?.login,
+        row?.hasPlus ?? false,
+        allowRefreshOn401: false,
+      );
+    }
+    if (outcome == _RefreshOutcome.networkError) {
+      _emit(const AuthFailed('нет связи для обновления токена'));
+    }
+    return false;
   }
 
   DateTime? _lastRetry;
@@ -154,14 +234,26 @@ class YandexAuth {
     }
     _lastRetry = DateTime.now();
     try {
+      if (_isTokenExpired &&
+          _refreshToken != null &&
+          _refreshToken!.isNotEmpty) {
+        final outcome = await _refresh();
+        if (outcome != _RefreshOutcome.refreshed) return;
+      }
       final row = await _dao.load(provider);
-      await _loadAccount(row?.uid, row?.login, row?.hasPlus ?? false);
+      await _loadAccount(
+        row?.uid,
+        row?.login,
+        row?.hasPlus ?? false,
+        allowRefreshOn401: false,
+      );
     } on Object catch (error) {
       AppLogger.instance.warn('повтор входа не удался: $error');
     }
   }
 
   Future<DeviceLogin> startDeviceLogin() async {
+    _loginGeneration++;
     final Response<dynamic> response;
     try {
       response = await _oauth.post<dynamic>(
@@ -215,15 +307,19 @@ class YandexAuth {
     DeviceLogin login, {
     Duration? timeout,
   }) async {
+    final generation = ++_loginGeneration;
     final deadline = DateTime.now().add(
       timeout ?? login.expiresIn + const Duration(seconds: 30),
     );
     var lastError = 'время подтверждения истекло';
 
     while (DateTime.now().isBefore(deadline)) {
+      if (generation != _loginGeneration) return false;
       await Future<void>.delayed(login.interval);
+      if (generation != _loginGeneration) return false;
 
       final attempt = await _pollOnce(login.deviceCode);
+      if (generation != _loginGeneration) return false;
       switch (attempt.kind) {
         case _PollKind.token:
           _avatarUrl = null;
@@ -232,8 +328,13 @@ class YandexAuth {
             refreshToken: attempt.refreshToken,
             expiresInSeconds: attempt.expiresInSeconds,
           );
-          await _loadAccount(null, null, false);
-          return true;
+          if (generation != _loginGeneration) return false;
+          return await _loadAccount(
+            null,
+            null,
+            false,
+            allowRefreshOn401: false,
+          );
 
         case _PollKind.pending:
           continue;
@@ -243,6 +344,7 @@ class YandexAuth {
           continue;
 
         case _PollKind.failed:
+          if (generation != _loginGeneration) return false;
           _emit(
             AuthFailed(attempt.message ?? 'Яндекс отказал в выдаче токена'),
           );
@@ -250,6 +352,7 @@ class YandexAuth {
       }
     }
 
+    if (generation != _loginGeneration) return false;
     _emit(AuthFailed(lastError));
     return false;
   }
@@ -305,20 +408,34 @@ class YandexAuth {
   }
 
   Future<void> logout() async {
+    cancelDeviceLogin();
     await _dao.clear(provider);
     _accessToken = null;
     _refreshToken = null;
+    _tokenExpiresAt = null;
     _avatarUrl = null;
     _api.token = null;
     _emit(const AuthNeedsDeviceLogin());
   }
 
-  Future<bool> _refresh() async {
-    final refresh = _refreshToken;
-    if (refresh == null) return false;
+  Future<_RefreshOutcome> _refresh() {
+    final existing = _refreshInFlight;
+    if (existing != null) return existing;
+    final run = _performRefresh();
+    _refreshInFlight = run;
+    return run.whenComplete(() {
+      if (identical(_refreshInFlight, run)) {
+        _refreshInFlight = null;
+      }
+    });
+  }
 
-    // Обновление по refresh_token не проверялась живым запросом: срок жизни
-    // выданного токена — год, так что до проверки это мёртвый путь.
+  Future<_RefreshOutcome> _performRefresh() async {
+    final refresh = _refreshToken;
+    if (refresh == null || refresh.isEmpty) {
+      return _RefreshOutcome.noRefreshToken;
+    }
+
     // Без сети dio бросает исключение: оно улетало из restore() мимо всех
     // обработчиков. Сбой сети — это «не обновили», а не «токен умер».
     final Response<dynamic> response;
@@ -339,22 +456,24 @@ class YandexAuth {
       );
     } on Object catch (error) {
       AppLogger.instance.warn('обновление токена: нет связи ($error)');
-      return false;
+      return _RefreshOutcome.networkError;
     }
 
     final json = _asMap(response.data);
-    final token = json['access_token'];
-    if (token == null) {
+    final token = json['access_token']?.toString();
+    if (token == null || token.isEmpty) {
+      _accessToken = null;
+      _api.token = null;
       _emit(const AuthExpired());
-      return false;
+      return _RefreshOutcome.expired;
     }
 
     await _store(
-      accessToken: '$token',
+      accessToken: token,
       refreshToken: json['refresh_token']?.toString() ?? refresh,
       expiresInSeconds: (json['expires_in'] as num?)?.toInt(),
     );
-    return true;
+    return _RefreshOutcome.refreshed;
   }
 
   Future<void> _store({
@@ -383,19 +502,39 @@ class YandexAuth {
     );
   }
 
-  Future<void> _loadAccount(
+  Future<bool> _loadAccount(
     String? knownUid,
     String? knownLogin,
-    bool knownPlus,
-  ) async {
+    bool knownPlus, {
+    bool allowRefreshOn401 = true,
+  }) async {
     final result = await _api.get('/account/status');
     if (!result.isOk) {
-      _emit(
-        result.failure?.reason == SourceFailReason.authExpired
-            ? const AuthExpired()
-            : AuthFailed(result.failure?.message ?? 'нет ответа'),
-      );
-      return;
+      if (result.failure?.reason == SourceFailReason.authExpired) {
+        if (allowRefreshOn401 &&
+            _refreshToken != null &&
+            _refreshToken!.isNotEmpty) {
+          final outcome = await _refresh();
+          if (outcome == _RefreshOutcome.refreshed) {
+            return _loadAccount(
+              knownUid,
+              knownLogin,
+              knownPlus,
+              allowRefreshOn401: false,
+            );
+          }
+          if (outcome == _RefreshOutcome.networkError) {
+            _emit(const AuthFailed('нет связи для обновления токена'));
+            return false;
+          }
+        }
+        _accessToken = null;
+        _api.token = null;
+        _emit(const AuthExpired());
+      } else {
+        _emit(AuthFailed(result.failure?.message ?? 'нет ответа'));
+      }
+      return false;
     }
 
     final status = result.asMap ?? const <String, dynamic>{};
@@ -403,7 +542,9 @@ class YandexAuth {
     final plus = _asMap(status['plus']);
     final uid = '${account['uid'] ?? knownUid ?? ''}';
     final login = '${account['login'] ?? knownLogin ?? ''}';
-    final hasPlus = plus['hasPlus'] == true || knownPlus;
+    final hasPlus = status.isNotEmpty
+        ? (plus['hasPlus'] == true)
+        : knownPlus;
 
     final expiresAt =
         _tokenExpiresAt ?? DateTime.now().add(const Duration(days: 365));
@@ -426,12 +567,13 @@ class YandexAuth {
       provider: provider,
       accessToken: _accessToken ?? row?.accessToken ?? '',
       refreshToken: _refreshToken ?? row?.refreshToken,
-      expiresAtEpochMs: row?.expiresAt,
+      expiresAtEpochMs: _tokenExpiresAt?.millisecondsSinceEpoch ?? row?.expiresAt,
       uid: uid,
       login: login,
       displayName: account['fullName']?.toString(),
       hasPlus: hasPlus,
     );
+    return true;
   }
 
   /// `login.yandex.ru/info` отдаёт `default_avatar_id`; сам файл лежит на
@@ -478,16 +620,27 @@ class YandexAuth {
 
   Future<String> _deviceId() async {
     final row = await _dao.load(provider);
-    final stored = row?.extraJson == null
-        ? null
-        : (_asMap(jsonDecode(row!.extraJson!))['device_id'] as String?);
-    if (stored != null) return stored;
+    String? stored;
+    final rawExtra = row?.extraJson;
+    if (rawExtra != null && rawExtra.isNotEmpty) {
+      try {
+        stored = _asMap(jsonDecode(rawExtra))['device_id'] as String?;
+      } on FormatException {
+        stored = null;
+      }
+    }
+    if (stored != null && stored.isNotEmpty) return stored;
 
     final generated = DateTime.now().microsecondsSinceEpoch.toRadixString(36);
     await _dao.save(
       provider: provider,
       accessToken: row?.accessToken ?? '',
       refreshToken: row?.refreshToken,
+      expiresAtEpochMs: row?.expiresAt,
+      uid: row?.uid,
+      login: row?.login,
+      displayName: row?.displayName,
+      hasPlus: row?.hasPlus ?? false,
       extra: {'device_id': generated},
     );
     return generated;

@@ -46,9 +46,9 @@ const Map<String, String> _latinAccents = {
 /// Слова, которые несут смысл названия, но не различают треки.
 final RegExp _noiseBlock = RegExp(
   r'[\(\[\{](?:[^)\]\}]*)?'
-  r'(?:feat|ft|feat\.|feature|with|versus|vs|remaster|remastered|live|version|'
+  r'\b(?:feat|ft|feature|with|versus|vs|remaster|remastered|live|version|'
   r'official|audio|video|lyric|lyrics|karaoke|cover|demo|edit|radio|instrumental|'
-  r'mix|reprise|bonus)[^)\]\}]*[\)\]\}]',
+  r'mix|reprise|bonus)\b[^)\]\}]*[\)\]\}]',
   caseSensitive: false,
 );
 
