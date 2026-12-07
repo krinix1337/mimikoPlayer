@@ -81,15 +81,16 @@ void _createV1(File file) {
 }
 
 void main() {
-  test('апгрейд v1 → v5 сохраняет лайки и старые загрузки', () async {
+  test('апгрейд v1 → v6 сохраняет лайки и старые загрузки', () async {
     final dir = await Directory.systemTemp.createTemp('mimiko_migration_');
     final file = File(p.join(dir.path, 'app.sqlite'));
     _createV1(file);
 
     final db = AppDatabase.forTesting(NativeDatabase(file));
     try {
-      expect(await db.schemaVersionInDb(), 5);
+      expect(await db.schemaVersionInDb(), 6);
       expect(await db.libraryDao.likedTrackIds(), ['t_1']);
+      expect(await db.libraryDao.likedAlbumsOverview(), isEmpty);
 
       final downloads = await db.select(db.downloadedFiles).get();
       expect(downloads, hasLength(1));
@@ -104,16 +105,22 @@ void main() {
     }
   });
 
-  test('чистая установка создаёт всю схему v4', () async {
+  test('чистая установка создаёт всю схему v6', () async {
     final db = AppDatabase.forTesting(NativeDatabase.memory());
     try {
-      expect(await db.schemaVersionInDb(), 5);
+      expect(await db.schemaVersionInDb(), 6);
       final counts = await db.rowCountSnapshot();
       expect(
         counts.keys,
-        containsAll(['likes', 'downloaded_files', 'download_tasks']),
+        containsAll([
+          'likes',
+          'liked_albums',
+          'downloaded_files',
+          'download_tasks',
+        ]),
       );
       expect(counts['download_tasks'], 0);
+      expect(counts['liked_albums'], 0);
     } finally {
       await db.close();
     }

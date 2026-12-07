@@ -376,4 +376,86 @@ void main() {
     final overviews = await dao.playlistsOverview();
     expect(overviews.singleWhere((p) => p.id == plId).coverUrl, '/covers/55.jpg');
   });
+
+  test('BUG-29 & SoundCloud seam: removePlaylistsExcept(source:) и история волны', () async {
+    await dao.importPlaylist(
+      source: SourceId.yandex,
+      snapshot: PlaylistSnapshot(
+        remotePlaylistId: '10',
+        title: 'YA',
+        tracks: [_track('1', 'YA Track', 'A1', 180)],
+      ),
+    );
+    await dao.importPlaylist(
+      source: SourceId.soundcloud,
+      snapshot: const PlaylistSnapshot(
+        remotePlaylistId: '20',
+        title: 'SC',
+        tracks: [
+          SourceTrack(
+            ref: RemoteTrackRef(SourceId.soundcloud, 'sc_1'),
+            title: 'SC Track',
+            artists: ['SC Artist'],
+            duration: Duration(minutes: 3),
+          ),
+        ],
+      ),
+    );
+
+    expect(
+      await dao.removePlaylistsExcept({}, source: SourceId.soundcloud),
+      1,
+    );
+    expect((await dao.playlistsOverview()).map((p) => p.id), ['yandex:10']);
+
+    final t1 = await seed('101', 'Skipped', 'Art1', 180);
+    final t2 = await seed('102', 'Repeated', 'Art2', 180);
+    await db.historyDao.record(
+      localTrackId: t1,
+      source: SourceId.yandex,
+      quality: Quality.auto,
+      played: const Duration(seconds: 4),
+      completed: false,
+      skipReason: 'manual',
+    );
+    for (var i = 0; i < 3; i++) {
+      await db.historyDao.record(
+        localTrackId: t2,
+        source: SourceId.yandex,
+        quality: Quality.auto,
+        played: const Duration(minutes: 2),
+        completed: true,
+      );
+    }
+
+    // Лимит 2 после дедупликации возвращает оба уникальных трека, включая
+    // быстрый ручной пропуск.
+    final recent = await db.historyDao.recentlyHeardIds(limit: 2);
+    expect(recent, containsAll([t1, t2]));
+
+    final signals = await db.historyDao.recentWaveSignals(limit: 5);
+    expect(signals.length, 4);
+    expect(signals.any((s) => s.localTrackId == t1 && s.skipReason == 'manual'), isTrue);
+
+    await db.streamsDao.markDownloaded(
+      localTrackId: t2,
+      source: SourceId.yandex,
+      filePath: '/downloads/102.mp3',
+      quality: Quality.high,
+      sizeBytes: 1024,
+      codec: 'mp3',
+    );
+    expect(await db.streamsDao.downloadedTrackIds(among: [t1, t2]), {t2});
+    expect(
+      await db.tracksDao.remoteIdsOf([t1, t2], SourceId.yandex),
+      {t1: '101', t2: '102'},
+    );
+    expect(
+      await db.tracksDao.artistNamesForTracks([t1, t2]),
+      {
+        t1: ['Art1'],
+        t2: ['Art2'],
+      },
+    );
+  });
 }

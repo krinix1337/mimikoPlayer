@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'app_providers.dart';
@@ -98,66 +100,147 @@ final waveTracksProvider = FutureProvider<List<WaveTrack>>((ref) async {
 
   await source.warmUp();
   final hideAi = ref.watch(prefsProvider.select((p) => p.hideAiTracks));
+  ref.watch(prefsProvider.select((p) => p.remixFilter));
   if (hideAi) await AiFilter.instance.ensureLoaded();
-  final base = station == WaveStationIds.coolMusic
+  final snap = ref.read(playbackControllerProvider).snapshot;
+  final queued = snap.queue;
+  var base = station == WaveStationIds.coolMusic
       ? (List<SourceTrack>.of(
           await source.playlistTracks(WaveStationIds.coolMusicPlaylist),
         )..shuffle())
       : await source.station.waveMany(
           station: station,
-          batches: 5,
-          target: 24,
+          batches: 4,
+          target: 20,
+          freshSession: true,
         );
   if (base.isEmpty) {
     throw StateError('wave tracks unavailable');
   }
+  // Всё, что уже звучало или было пропущено вручную, плюс текущая очередь
+  // исключаются и из Яндекс-пачки, и из рекомендаций SoundCloud.
+  final heard = await services.db.historyDao.recentlyHeardIds(
+    limit: 500,
+    minPlayedMs: 10000,
+  );
+  final recent = {...heard, ...queued};
   final fetched = withSoundCloud && station != WaveStationIds.coolMusic
-      ? await _soundCloudWave(ref, base)
+      ? await _soundCloudWave(ref, base, heardIds: heard, queuedIds: queued)
       : base;
-  final tracks = hideAi
+  var tracks = hideAi
       ? [
           for (final track in fetched)
             if (!AiFilter.instance.isAiTrack(track)) track,
         ]
       : fetched;
-  final ids = await services.db.tracksDao.ingestAll(tracks);
-  final disliked = await services.db.libraryDao.dislikedAmong(ids);
-  // Всё, что уже звучало (хоть несколько секунд), плюс очередь, которая
-  // стояла в плеере: после перезапуска или возврата к обычной волне Яндекс
-  // часто отдаёт ту же пачку, и без этого играли те же треки.
-  final heard = await services.db.historyDao.recentlyHeardIds(
-    limit: 400,
-    minPlayedMs: 3000,
-  );
-  final queued = ref.read(playbackControllerProvider).snapshot.queue;
-  final recent = {...heard, ...queued};
+  var ids = await services.db.tracksDao.ingestAll(tracks);
+  var disliked = await services.db.libraryDao.dislikedAmong(ids);
+  final diversity = source.station.cachedSettings?.diversity;
+  final allowCollection =
+      station == WaveStationIds.coolMusic || diversity == 'favorite';
+  var downloaded = allowCollection
+      ? const <String>{}
+      : await services.db.streamsDao.downloadedTrackIds(among: ids);
+  var collection = allowCollection
+      ? const <String>{}
+      : await services.db.libraryDao.inCollectionAmong(ids);
   // Разные remote id (сингл/альбом, копия из SoundCloud) сводятся в один
   // локальный трек, а один исполнитель не занимает всю выдачу.
-  final picked = pickWaveIndexes(
+  var picked = pickWaveIndexes(
     tracks: tracks,
     ids: ids,
     recent: recent,
     disliked: disliked,
-    minFresh: 15,
+    downloaded: downloaded,
+    collection: collection,
+    minFresh: 6,
+    allowCollectionFallback: allowCollection,
+  );
+  if (!withSoundCloud &&
+      station != WaveStationIds.coolMusic &&
+      !allowCollection &&
+      picked.length < 6) {
+    // Коллекция пользователя отсеяла большую часть первой выдачи: добираем
+    // ещё пачку в той же сессии ротора, чтобы не подмешивать лайки назад.
+    final extra = await source.station.waveMany(
+      station: station,
+      batches: 2,
+      target: 15,
+      queueSeed: [for (final t in base) t.ref.remoteId],
+    );
+    if (extra.isNotEmpty) {
+      final seenIds = {for (final t in fetched) t.ref.remoteId};
+      final combined = [
+        ...fetched,
+        for (final t in extra)
+          if (seenIds.add(t.ref.remoteId)) t,
+      ];
+      tracks = hideAi
+          ? [
+              for (final track in combined)
+                if (!AiFilter.instance.isAiTrack(track)) track,
+            ]
+          : combined;
+      ids = await services.db.tracksDao.ingestAll(tracks);
+      disliked = await services.db.libraryDao.dislikedAmong(ids);
+      downloaded = await services.db.streamsDao.downloadedTrackIds(among: ids);
+      collection = await services.db.libraryDao.inCollectionAmong(ids);
+      picked = pickWaveIndexes(
+        tracks: tracks,
+        ids: ids,
+        recent: recent,
+        disliked: disliked,
+        downloaded: downloaded,
+        collection: collection,
+        minFresh: 6,
+        allowCollectionFallback: false,
+      );
+    }
+  }
+  AppLogger.instance.info(
+    'волна $station: получено=${tracks.length} выбрано=${picked.length} '
+    '(recent=${recent.length} downloaded=${downloaded.length} '
+    'collection=${collection.length})',
   );
   return [
-    for (final i in picked) WaveTrack(localTrackId: ids[i], source: tracks[i]),
+    for (final i in picked)
+      WaveTrack(
+        localTrackId: ids[i],
+        source: tracks[i],
+        allowCollection: allowCollection,
+      ),
   ];
 });
 
 /// Настройки всегда относятся к «Моей волне»: у жанровых станций Яндекс
 /// их не сохраняет, а лист настроек больше не переключает станции.
-final waveSettingsProvider = FutureProvider<WaveSettings?>((ref) async {
-  final source = ref.watch(yandexSourceProvider);
-  if (source == null) return null;
-  if (!ref.watch(yandexReadyProvider)) return null;
-  await source.warmUp();
-  final settings = await source.station.settings(WaveStationIds.myVibe);
-  if (settings == null) {
-    throw StateError('wave settings unavailable');
+/// AsyncNotifier позволяет менять выбранный режим оптимистично в 0 мс,
+/// без мигания старой пилюли на время повторного чтения `/info` (BUG-31).
+class WaveSettingsController extends AsyncNotifier<WaveSettings?> {
+  @override
+  Future<WaveSettings?> build() async {
+    final source = ref.watch(yandexSourceProvider);
+    if (source == null) return null;
+    if (!ref.watch(yandexReadyProvider)) return null;
+    await source.warmUp();
+    final settings = await source.station.settings(WaveStationIds.myVibe);
+    if (settings == null) {
+      throw StateError('wave settings unavailable');
+    }
+    return settings;
   }
-  return settings;
-});
+
+  /// Немедленно обновляет видимые настройки до ответа сервера.
+  void setOptimistic(WaveSettings? value) {
+    ref.read(yandexSourceProvider)?.station.setCachedSettings(value);
+    state = AsyncData(value);
+  }
+}
+
+final waveSettingsProvider =
+    AsyncNotifierProvider<WaveSettingsController, WaveSettings?>(
+      WaveSettingsController.new,
+    );
 
 /// Запуск выбранной волны: берёт треки станции и кладёт их в очередь радио.
 /// Общая для главной и баннера в коллекции, чтобы логика старта не дублировалась.
@@ -174,14 +257,17 @@ Future<bool> startWave(WidgetRef ref) async {
     }
     final tracks = await ref.read(waveTracksProvider.future);
     if (tracks.isEmpty) return false;
-    await controller.playQueue(
-      [for (final track in tracks) track.localTrackId],
-      sourceHint: {
-        'kind': 'radio',
-        'station': station,
-        'title': title,
-        'soundcloud': soundCloud && station != WaveStationIds.coolMusic,
-      },
+    unawaited(
+      controller.playQueue(
+        [for (final track in tracks) track.localTrackId],
+        sourceHint: {
+          'kind': 'radio',
+          'station': station,
+          'title': title,
+          if (tracks.first.allowCollection) 'allowCollection': true,
+          'soundcloud': soundCloud && station != WaveStationIds.coolMusic,
+        },
+      ),
     );
     return true;
   } on Object {
@@ -190,45 +276,105 @@ Future<bool> startWave(WidgetRef ref) async {
   }
 }
 
-/// Режим «SoundCloud»: волна целиком из SoundCloud. Затравка — исполнители
-/// из персональной волны Яндекса, дальше рекомендации SoundCloud («похожие»).
+/// Режим «SoundCloud»: волна целиком из SoundCloud. Используем недавние
+/// понравившиеся или дослушанные треки SoundCloud + добираем затравки по
+/// исполнителям из волны Яндекса, исключая уже прослушанное и пропущенное.
 /// Если SoundCloud недоступен, остаётся обычная волна, а не пустой экран.
 Future<List<SourceTrack>> _soundCloudWave(
   Ref ref,
-  List<SourceTrack> base,
-) async {
-  final sc = ref.read(appServicesProvider).registry.byId(SourceId.soundcloud);
+  List<SourceTrack> base, {
+  required Set<String> heardIds,
+  required List<String> queuedIds,
+}) async {
+  final services = ref.read(appServicesProvider);
+  final sc = services.registry.byId(SourceId.soundcloud);
   if (sc is! SoundCloudSource) return base;
+
+  final db = services.db;
+  final signals = await db.historyDao.recentWaveSignals(limit: 40);
+  final uniqueSignalIds = {for (final s in signals) s.localTrackId}.toList();
+  final likedSignals = await db.libraryDao.likedAmong(uniqueSignalIds);
+  final dislikedSignals = await db.libraryDao.dislikedAmong(uniqueSignalIds);
+  final scRemoteIds = await db.tracksDao.remoteIdsOf(
+    uniqueSignalIds,
+    SourceId.soundcloud,
+  );
+  final skippedManual = <String>{
+    for (final s in signals)
+      if (s.skipReason == 'manual' && s.playedMs < 20000) s.localTrackId,
+  };
+
+  final seeds = <String>[];
+  for (final s in signals) {
+    if (dislikedSignals.contains(s.localTrackId) ||
+        skippedManual.contains(s.localTrackId)) {
+      continue;
+    }
+    final positive =
+        likedSignals.contains(s.localTrackId) ||
+        s.completed ||
+        s.playedMs >= 60000;
+    if (!positive) continue;
+    final scId = scRemoteIds[s.localTrackId];
+    if (scId != null && !seeds.contains(scId)) seeds.add(scId);
+    if (seeds.length == 2) break;
+  }
+
   final artists = <String>[];
   for (final track in base) {
     final artist = track.artists.isEmpty ? '' : track.artists.first.trim();
     if (artist.isNotEmpty && !artists.contains(artist)) artists.add(artist);
-    if (artists.length == 4) break;
+    if (artists.length == 4 - seeds.length) break;
   }
-  if (artists.isEmpty) return base;
-
-  final seeds = [
-    for (final id in await Future.wait([
+  if (artists.isNotEmpty) {
+    final fromArtists = await Future.wait([
       for (final artist in artists) sc.seedFor(artist),
-    ]))
-      ?id,
-  ];
-  final tracks = await sc.radio(seedIds: seeds, target: 24);
+    ]);
+    for (final id in fromArtists) {
+      if (id != null && !seeds.contains(id)) seeds.add(id);
+    }
+  }
+  if (seeds.isEmpty) return base;
+
+  final excludeIds = {
+    ...queuedIds.take(30),
+    ...skippedManual.take(20),
+    ...heardIds.take(40),
+  }.toList();
+  final excludeTracks = await db.tracksDao.byIdList(excludeIds);
+  final excludeArtists = await db.tracksDao.artistNamesForTracks(excludeIds);
+  final excludeSongs = <String>{};
+  for (final track in excludeTracks) {
+    final names = excludeArtists[track.id] ?? const <String>[];
+    excludeSongs.addAll(SoundCloudSource.songKeys(track.title, names));
+  }
+
+  final tracks = await sc.radio(
+    seedIds: seeds,
+    target: 24,
+    excludeSongs: excludeSongs,
+  );
   if (tracks.isEmpty) {
     AppLogger.instance.warn('волна SoundCloud пуста — играет обычная');
     return base;
   }
   AppLogger.instance.info(
-    'волна SoundCloud: ${tracks.length} треков от ${seeds.length} затравок',
+    'волна SoundCloud: ${tracks.length} треков от ${seeds.length} затравок '
+    '(exclude=${excludeSongs.length})',
   );
   return tracks;
 }
 
 final class WaveTrack {
-  const WaveTrack({required this.localTrackId, required this.source});
+  const WaveTrack({
+    required this.localTrackId,
+    required this.source,
+    this.allowCollection = false,
+  });
 
   final String localTrackId;
   final SourceTrack source;
+  final bool allowCollection;
 }
 
 class WaveStationIds {

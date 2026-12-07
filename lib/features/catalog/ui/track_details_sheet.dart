@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../app_providers.dart';
@@ -6,6 +7,7 @@ import '../../../core/db/database.dart';
 import '../../../core/sources/source_dto.dart';
 import '../../../l10n/app_localizations.dart';
 import '../../../theme/app_motion.dart';
+import '../../../widgets/expressive_cards.dart';
 import '../../../widgets/track_cover.dart';
 import '../../../widgets/human_bytes.dart';
 import '../../../widgets/expressive_loader.dart';
@@ -119,45 +121,75 @@ class _TrackDetailsSheetState extends ConsumerState<_TrackDetailsSheet> {
                   ],
                 ),
                 const SizedBox(height: 16),
-                _InfoRow(label: l.detailsSource, value: source),
-                // Список вариантов нужен, только когда он что-то добавляет к
-                // строке выше: «Источник: Яндекс» и «Источники: Яндекс» дублировались.
-                if (sources.isNotEmpty && sources != source)
-                  _InfoRow(label: l.detailsSources, value: sources),
-                _InfoRow(label: l.detailsAlbum, value: data.album ?? '—'),
-                if (data.year != null)
-                  _InfoRow(label: l.detailsYear, value: '${data.year}'),
-                _InfoRow(
-                  label: l.detailsDuration,
-                  value: _duration(track.durationSec),
+                _DetailsSection(
+                  title: l.detailsMainSection,
+                  children: [
+                    _InfoRow(label: l.detailsSource, value: source),
+                    // Список вариантов нужен, только когда он что-то добавляет к
+                    // строке выше: «Источник: Яндекс» и «Источники: Яндекс» дублировались.
+                    if (sources.isNotEmpty && sources != source)
+                      _InfoRow(label: l.detailsSources, value: sources),
+                    _InfoRow(label: l.detailsAlbum, value: data.album ?? '—'),
+                    if (data.year != null)
+                      _InfoRow(label: l.detailsYear, value: '${data.year}'),
+                    _InfoRow(
+                      label: l.detailsDuration,
+                      value: _duration(track.durationSec),
+                    ),
+                  ],
                 ),
-                _InfoRow(label: l.detailsIsrc, value: track.isrc ?? '—'),
-                _InfoRow(
-                  label: l.detailsQuality,
-                  value: _qualityName(l, file?.quality ?? prefs.quality),
+                const SizedBox(height: 12),
+                _DetailsSection(
+                  title: l.detailsFileSection,
+                  children: [
+                    _InfoRow(
+                      label: l.detailsQuality,
+                      value: _qualityName(l, file?.quality ?? prefs.quality),
+                    ),
+                    if (file != null) ...[
+                      _InfoRow(
+                        label: l.detailsCodec,
+                        value: file.codec ?? '—',
+                      ),
+                      _InfoRow(
+                        label: l.detailsSize,
+                        value: humanBytes(l, file.sizeBytes),
+                      ),
+                      _InfoRow(
+                        label: l.detailsFile,
+                        value: file.filePath,
+                        copyable: true,
+                      ),
+                    ],
+                  ],
                 ),
-                if (file != null) ...[
-                  _InfoRow(label: l.detailsCodec, value: file.codec ?? '—'),
-                  _InfoRow(
-                    label: l.detailsSize,
-                    value: humanBytes(l, file.sizeBytes),
-                  ),
-                  _InfoRow(label: l.detailsFile, value: file.filePath),
-                ],
-                _InfoRow(
-                  label: l.detailsRemoteId,
-                  value: data.variants.isEmpty
-                      ? '—'
-                      : data.variants.first.ref.remoteId,
+                const SizedBox(height: 12),
+                _DetailsSection(
+                  title: l.detailsIdsSection,
+                  children: [
+                    _InfoRow(
+                      label: l.detailsIsrc,
+                      value: track.isrc ?? '—',
+                      copyable: track.isrc != null,
+                    ),
+                    _InfoRow(
+                      label: l.detailsRemoteId,
+                      value: data.variants.isEmpty
+                          ? '—'
+                          : data.variants.first.ref.remoteId,
+                      copyable: data.variants.isNotEmpty,
+                    ),
+                    _InfoRow(
+                      label: l.detailsLocalId,
+                      value: track.id,
+                      copyable: true,
+                    ),
+                  ],
                 ),
-                _InfoRow(label: l.detailsLocalId, value: track.id),
                 const SizedBox(height: 16),
-                Align(
-                  alignment: Alignment.centerRight,
-                  child: TextButton(
-                    onPressed: () => Navigator.of(context).pop(),
-                    child: Text(l.waveClose),
-                  ),
+                FilledButton.tonal(
+                  onPressed: () => Navigator.of(context).pop(),
+                  child: Text(l.waveClose),
                 ),
               ],
             ),
@@ -207,17 +239,80 @@ class _DetailsData {
   final List<SourceTrack> variants;
 }
 
-class _InfoRow extends StatelessWidget {
-  const _InfoRow({required this.label, required this.value});
+class _DetailsSection extends StatelessWidget {
+  const _DetailsSection({required this.title, required this.children});
 
-  final String label;
-  final String value;
+  final String title;
+  final List<Widget> children;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 5),
+    final scheme = theme.colorScheme;
+    final radius = Motion.of(context).prefs.corner.radius.clamp(14.0, 22.0);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(4, 0, 4, 6),
+          child: Text(
+            title,
+            style: theme.textTheme.labelLarge?.copyWith(
+              color: scheme.primary,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+        ),
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+          decoration: BoxDecoration(
+            color: expressiveSheetCardColor(scheme),
+            borderRadius: BorderRadius.circular(radius),
+          ),
+          child: Column(
+            children: [
+              for (var i = 0; i < children.length; i++) ...[
+                if (i > 0)
+                  Divider(
+                    height: 1,
+                    color: scheme.outlineVariant.withValues(alpha: 0.28),
+                  ),
+                children[i],
+              ],
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _InfoRow extends StatelessWidget {
+  const _InfoRow({
+    required this.label,
+    required this.value,
+    this.copyable = false,
+  });
+
+  final String label;
+  final String value;
+  final bool copyable;
+
+  Future<void> _copy(BuildContext context) async {
+    final l = AppLocalizations.of(context);
+    await Clipboard.setData(ClipboardData(text: value));
+    if (!context.mounted) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(l.detailsCopied(label))));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final row = Padding(
+      padding: const EdgeInsets.symmetric(vertical: 8),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -226,15 +321,35 @@ class _InfoRow extends StatelessWidget {
             child: Text(
               label,
               style: theme.textTheme.bodySmall?.copyWith(
-                color: theme.colorScheme.onSurfaceVariant,
+                color: scheme.onSurfaceVariant,
               ),
             ),
           ),
           Expanded(
-            child: SelectableText(value, style: theme.textTheme.bodyMedium),
+            child: Text(
+              value,
+              style: theme.textTheme.bodyMedium?.copyWith(
+                fontFamily: copyable ? 'monospace' : null,
+                fontSize: copyable ? 12.5 : null,
+              ),
+            ),
           ),
+          if (copyable) ...[
+            const SizedBox(width: 8),
+            Icon(
+              Icons.copy_rounded,
+              size: 16,
+              color: scheme.onSurfaceVariant,
+            ),
+          ],
         ],
       ),
+    );
+    if (!copyable) return row;
+    return InkWell(
+      borderRadius: BorderRadius.circular(10),
+      onTap: () => _copy(context),
+      child: row,
     );
   }
 }

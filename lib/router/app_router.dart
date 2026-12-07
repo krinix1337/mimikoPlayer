@@ -240,6 +240,11 @@ final appRouterProvider = GoRouter(
                 ),
               ],
             ),
+            GoRoute(
+              path: 'albums',
+              pageBuilder: (context, state) =>
+                  slideUpPage(state, const AlbumsScreen()),
+            ),
           ],
         ),
         GoRoute(
@@ -363,8 +368,8 @@ class AppShell extends ConsumerWidget {
     final compact = prefs.compactUi;
     final withLabels = prefs.showNavLabels;
     final barHeight = withLabels
-        ? (compact ? 60.0 : 72.0)
-        : (compact ? 52.0 : 60.0);
+        ? (compact ? 62.0 : 72.0)
+        : (compact ? 54.0 : 62.0);
     // На волне обложка, название и пауза уже на самом экране, поэтому
     // мини-плеер там всегда лишний — независимо от того, откуда играет трек.
     final isHome = location == Routes.home;
@@ -457,12 +462,20 @@ class AppShell extends ConsumerWidget {
                 radius: kKeyboardTestTheme
                     ? 28
                     : currentMotion.prefs.corner.radius,
+                border: Border.all(
+                  color: Theme.of(
+                    context,
+                  ).colorScheme.outlineVariant.withValues(alpha: 0.38),
+                  width: 1,
+                ),
                 color: kKeyboardTestTheme
                     ? Theme.of(context).colorScheme.surfaceContainerHigh
-                    : Theme.of(context).colorScheme.surfaceContainerHigh
-                          .withValues(
-                            alpha: currentBlur.hasBottom ? 0.66 : 0.96,
-                          ),
+                    : Color.alphaBlend(
+                        Theme.of(
+                          context,
+                        ).colorScheme.surfaceContainer.withValues(alpha: 0.65),
+                        Theme.of(context).colorScheme.surfaceContainerHigh,
+                      ).withValues(alpha: currentBlur.hasBottom ? 0.78 : 0.98),
                 shadow: false,
                 child: _PillNavBar(
                   height: barHeight,
@@ -512,22 +525,22 @@ class _PillNavBar extends StatelessWidget {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final motion = currentMotion;
-    final indicatorWidth = 64.0;
-    final indicatorHeight = showLabels ? 32.0 : 36.0;
-    final contentHeight = indicatorHeight + (showLabels ? 14.0 : 0.0);
-    final selectedIconColor = kKeyboardTestTheme
-        ? scheme.onSecondaryContainer
-        : scheme.primary;
+    final selectedIconColor = scheme.onPrimaryContainer;
     final selectedLabelColor = kKeyboardTestTheme
         ? scheme.onSurface
-        : scheme.primary;
+        : scheme.onSurface;
 
     return SizedBox(
       height: height,
       child: LayoutBuilder(
         builder: (context, constraints) {
           final itemWidth = constraints.maxWidth / destinations.length;
-          final top = (height - contentHeight) / 2;
+          final indicatorWidth = showLabels
+              ? 64.0
+              : (itemWidth - 18).clamp(56.0, 74.0);
+          final indicatorHeight = showLabels ? 32.0 : 38.0;
+          final contentHeight = indicatorHeight + (showLabels ? 16.0 : 0.0);
+          final top = ((height - contentHeight) / 2).clamp(0.0, height);
 
           return Stack(
             children: [
@@ -578,7 +591,7 @@ class _PillNavBar extends StatelessWidget {
                                   height: indicatorHeight,
                                   child: Center(
                                     child: AnimatedScale(
-                                      scale: i == selected ? 1.06 : 1.0,
+                                      scale: i == selected ? 1.08 : 1.0,
                                       duration: motion.micro(260),
                                       curve: Curves.easeOutCubic,
                                       child: Icon(
@@ -586,13 +599,14 @@ class _PillNavBar extends StatelessWidget {
                                         size: showLabels ? 22 : 24,
                                         color: i == selected
                                             ? selectedIconColor
-                                            : scheme.onSurfaceVariant,
+                                            : scheme.onSurfaceVariant
+                                                  .withValues(alpha: 0.85),
                                       ),
                                     ),
                                   ),
                                 ),
                                 if (showLabels) ...[
-                                  const SizedBox(height: 2),
+                                  const SizedBox(height: 3),
                                   Text(
                                     destinations[i].label,
                                     maxLines: 1,
@@ -625,31 +639,30 @@ class _PillNavBar extends StatelessWidget {
   }
 }
 
-/// Стеклянная капсула, которая переезжает между вкладками. Тонировка
-/// акцентом и блик сверху дают «liquid glass» без тяжёлого блюра на весь
-/// экран: размывается только маленький прямоугольник.
+/// Активная тональная пилюля M3 Expressive, плавно скользящая между вкладками.
 class _GlassIndicator extends StatelessWidget {
   const _GlassIndicator();
 
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    final radius = BorderRadius.circular(kKeyboardTestTheme ? 16 : 18);
     if (kKeyboardTestTheme) {
       return DecoratedBox(
         decoration: BoxDecoration(
           color: scheme.secondaryContainer,
-          borderRadius: radius,
+          borderRadius: BorderRadius.circular(18),
         ),
       );
     }
-    // M3 Expressive: сплошная тональная пилюля без обводки, градиента и
-    // тени. Стеклянная капсула с рамкой выглядела чужой рядом с остальным UI.
     return DecoratedBox(
       decoration: BoxDecoration(
         color: Color.alphaBlend(
-          scheme.primary.withValues(alpha: 0.24),
-          scheme.surfaceContainerHigh,
+          scheme.primary.withValues(alpha: 0.14),
+          scheme.primaryContainer,
+        ),
+        border: Border.all(
+          color: scheme.primary.withValues(alpha: 0.22),
+          width: 1,
         ),
         borderRadius: BorderRadius.circular(100),
       ),

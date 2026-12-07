@@ -4572,6 +4572,672 @@ class LikesCompanion extends UpdateCompanion<Like> {
   }
 }
 
+class $LikedAlbumsTable extends LikedAlbums
+    with TableInfo<$LikedAlbumsTable, LikedAlbum> {
+  @override
+  final GeneratedDatabase attachedDatabase;
+  final String? _alias;
+  $LikedAlbumsTable(this.attachedDatabase, [this._alias]);
+  static const VerificationMeta _idMeta = const VerificationMeta('id');
+  @override
+  late final GeneratedColumn<String> id = GeneratedColumn<String>(
+    'id',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _sourceMeta = const VerificationMeta('source');
+  @override
+  late final GeneratedColumn<String> source = GeneratedColumn<String>(
+    'source',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _remoteAlbumIdMeta = const VerificationMeta(
+    'remoteAlbumId',
+  );
+  @override
+  late final GeneratedColumn<String> remoteAlbumId = GeneratedColumn<String>(
+    'remote_album_id',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _titleMeta = const VerificationMeta('title');
+  @override
+  late final GeneratedColumn<String> title = GeneratedColumn<String>(
+    'title',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _artistNameMeta = const VerificationMeta(
+    'artistName',
+  );
+  @override
+  late final GeneratedColumn<String> artistName = GeneratedColumn<String>(
+    'artist_name',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+    defaultValue: const Constant(''),
+  );
+  static const VerificationMeta _coverUrlMeta = const VerificationMeta(
+    'coverUrl',
+  );
+  @override
+  late final GeneratedColumn<String> coverUrl = GeneratedColumn<String>(
+    'cover_url',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _yearMeta = const VerificationMeta('year');
+  @override
+  late final GeneratedColumn<int> year = GeneratedColumn<int>(
+    'year',
+    aliasedName,
+    true,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _trackCountMeta = const VerificationMeta(
+    'trackCount',
+  );
+  @override
+  late final GeneratedColumn<int> trackCount = GeneratedColumn<int>(
+    'track_count',
+    aliasedName,
+    true,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _likedAtMeta = const VerificationMeta(
+    'likedAt',
+  );
+  @override
+  late final GeneratedColumn<DateTime> likedAt = GeneratedColumn<DateTime>(
+    'liked_at',
+    aliasedName,
+    false,
+    type: DriftSqlType.dateTime,
+    requiredDuringInsert: false,
+    defaultValue: currentDateAndTime,
+  );
+  static const VerificationMeta _syncedToRemoteMeta = const VerificationMeta(
+    'syncedToRemote',
+  );
+  @override
+  late final GeneratedColumn<bool> syncedToRemote = GeneratedColumn<bool>(
+    'synced_to_remote',
+    aliasedName,
+    false,
+    type: DriftSqlType.bool,
+    requiredDuringInsert: false,
+    defaultConstraints: GeneratedColumn.constraintIsAlways(
+      'CHECK ("synced_to_remote" IN (0, 1))',
+    ),
+    defaultValue: const Constant(true),
+  );
+  static const VerificationMeta _pendingOpMeta = const VerificationMeta(
+    'pendingOp',
+  );
+  @override
+  late final GeneratedColumn<int> pendingOp = GeneratedColumn<int>(
+    'pending_op',
+    aliasedName,
+    true,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+  );
+  @override
+  List<GeneratedColumn> get $columns => [
+    id,
+    source,
+    remoteAlbumId,
+    title,
+    artistName,
+    coverUrl,
+    year,
+    trackCount,
+    likedAt,
+    syncedToRemote,
+    pendingOp,
+  ];
+  @override
+  String get aliasedName => _alias ?? actualTableName;
+  @override
+  String get actualTableName => $name;
+  static const String $name = 'liked_albums';
+  @override
+  VerificationContext validateIntegrity(
+    Insertable<LikedAlbum> instance, {
+    bool isInserting = false,
+  }) {
+    final context = VerificationContext();
+    final data = instance.toColumns(true);
+    if (data.containsKey('id')) {
+      context.handle(_idMeta, id.isAcceptableOrUnknown(data['id']!, _idMeta));
+    } else if (isInserting) {
+      context.missing(_idMeta);
+    }
+    if (data.containsKey('source')) {
+      context.handle(
+        _sourceMeta,
+        source.isAcceptableOrUnknown(data['source']!, _sourceMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_sourceMeta);
+    }
+    if (data.containsKey('remote_album_id')) {
+      context.handle(
+        _remoteAlbumIdMeta,
+        remoteAlbumId.isAcceptableOrUnknown(
+          data['remote_album_id']!,
+          _remoteAlbumIdMeta,
+        ),
+      );
+    } else if (isInserting) {
+      context.missing(_remoteAlbumIdMeta);
+    }
+    if (data.containsKey('title')) {
+      context.handle(
+        _titleMeta,
+        title.isAcceptableOrUnknown(data['title']!, _titleMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_titleMeta);
+    }
+    if (data.containsKey('artist_name')) {
+      context.handle(
+        _artistNameMeta,
+        artistName.isAcceptableOrUnknown(data['artist_name']!, _artistNameMeta),
+      );
+    }
+    if (data.containsKey('cover_url')) {
+      context.handle(
+        _coverUrlMeta,
+        coverUrl.isAcceptableOrUnknown(data['cover_url']!, _coverUrlMeta),
+      );
+    }
+    if (data.containsKey('year')) {
+      context.handle(
+        _yearMeta,
+        year.isAcceptableOrUnknown(data['year']!, _yearMeta),
+      );
+    }
+    if (data.containsKey('track_count')) {
+      context.handle(
+        _trackCountMeta,
+        trackCount.isAcceptableOrUnknown(data['track_count']!, _trackCountMeta),
+      );
+    }
+    if (data.containsKey('liked_at')) {
+      context.handle(
+        _likedAtMeta,
+        likedAt.isAcceptableOrUnknown(data['liked_at']!, _likedAtMeta),
+      );
+    }
+    if (data.containsKey('synced_to_remote')) {
+      context.handle(
+        _syncedToRemoteMeta,
+        syncedToRemote.isAcceptableOrUnknown(
+          data['synced_to_remote']!,
+          _syncedToRemoteMeta,
+        ),
+      );
+    }
+    if (data.containsKey('pending_op')) {
+      context.handle(
+        _pendingOpMeta,
+        pendingOp.isAcceptableOrUnknown(data['pending_op']!, _pendingOpMeta),
+      );
+    }
+    return context;
+  }
+
+  @override
+  Set<GeneratedColumn> get $primaryKey => {id};
+  @override
+  LikedAlbum map(Map<String, dynamic> data, {String? tablePrefix}) {
+    final effectivePrefix = tablePrefix != null ? '$tablePrefix.' : '';
+    return LikedAlbum(
+      id: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}id'],
+      )!,
+      source: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}source'],
+      )!,
+      remoteAlbumId: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}remote_album_id'],
+      )!,
+      title: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}title'],
+      )!,
+      artistName: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}artist_name'],
+      )!,
+      coverUrl: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}cover_url'],
+      ),
+      year: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}year'],
+      ),
+      trackCount: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}track_count'],
+      ),
+      likedAt: attachedDatabase.typeMapping.read(
+        DriftSqlType.dateTime,
+        data['${effectivePrefix}liked_at'],
+      )!,
+      syncedToRemote: attachedDatabase.typeMapping.read(
+        DriftSqlType.bool,
+        data['${effectivePrefix}synced_to_remote'],
+      )!,
+      pendingOp: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}pending_op'],
+      ),
+    );
+  }
+
+  @override
+  $LikedAlbumsTable createAlias(String alias) {
+    return $LikedAlbumsTable(attachedDatabase, alias);
+  }
+}
+
+class LikedAlbum extends DataClass implements Insertable<LikedAlbum> {
+  /// `<source>:<remoteAlbumId>`, например `yandex:12345`.
+  final String id;
+  final String source;
+  final String remoteAlbumId;
+  final String title;
+  final String artistName;
+  final String? coverUrl;
+  final int? year;
+  final int? trackCount;
+  final DateTime likedAt;
+  final bool syncedToRemote;
+
+  /// 1 = поставить лайк на сервере, -1 = снять лайк на сервере, null = синхронизировано.
+  final int? pendingOp;
+  const LikedAlbum({
+    required this.id,
+    required this.source,
+    required this.remoteAlbumId,
+    required this.title,
+    required this.artistName,
+    this.coverUrl,
+    this.year,
+    this.trackCount,
+    required this.likedAt,
+    required this.syncedToRemote,
+    this.pendingOp,
+  });
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    map['id'] = Variable<String>(id);
+    map['source'] = Variable<String>(source);
+    map['remote_album_id'] = Variable<String>(remoteAlbumId);
+    map['title'] = Variable<String>(title);
+    map['artist_name'] = Variable<String>(artistName);
+    if (!nullToAbsent || coverUrl != null) {
+      map['cover_url'] = Variable<String>(coverUrl);
+    }
+    if (!nullToAbsent || year != null) {
+      map['year'] = Variable<int>(year);
+    }
+    if (!nullToAbsent || trackCount != null) {
+      map['track_count'] = Variable<int>(trackCount);
+    }
+    map['liked_at'] = Variable<DateTime>(likedAt);
+    map['synced_to_remote'] = Variable<bool>(syncedToRemote);
+    if (!nullToAbsent || pendingOp != null) {
+      map['pending_op'] = Variable<int>(pendingOp);
+    }
+    return map;
+  }
+
+  LikedAlbumsCompanion toCompanion(bool nullToAbsent) {
+    return LikedAlbumsCompanion(
+      id: Value(id),
+      source: Value(source),
+      remoteAlbumId: Value(remoteAlbumId),
+      title: Value(title),
+      artistName: Value(artistName),
+      coverUrl: coverUrl == null && nullToAbsent
+          ? const Value.absent()
+          : Value(coverUrl),
+      year: year == null && nullToAbsent ? const Value.absent() : Value(year),
+      trackCount: trackCount == null && nullToAbsent
+          ? const Value.absent()
+          : Value(trackCount),
+      likedAt: Value(likedAt),
+      syncedToRemote: Value(syncedToRemote),
+      pendingOp: pendingOp == null && nullToAbsent
+          ? const Value.absent()
+          : Value(pendingOp),
+    );
+  }
+
+  factory LikedAlbum.fromJson(
+    Map<String, dynamic> json, {
+    ValueSerializer? serializer,
+  }) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return LikedAlbum(
+      id: serializer.fromJson<String>(json['id']),
+      source: serializer.fromJson<String>(json['source']),
+      remoteAlbumId: serializer.fromJson<String>(json['remoteAlbumId']),
+      title: serializer.fromJson<String>(json['title']),
+      artistName: serializer.fromJson<String>(json['artistName']),
+      coverUrl: serializer.fromJson<String?>(json['coverUrl']),
+      year: serializer.fromJson<int?>(json['year']),
+      trackCount: serializer.fromJson<int?>(json['trackCount']),
+      likedAt: serializer.fromJson<DateTime>(json['likedAt']),
+      syncedToRemote: serializer.fromJson<bool>(json['syncedToRemote']),
+      pendingOp: serializer.fromJson<int?>(json['pendingOp']),
+    );
+  }
+  @override
+  Map<String, dynamic> toJson({ValueSerializer? serializer}) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return <String, dynamic>{
+      'id': serializer.toJson<String>(id),
+      'source': serializer.toJson<String>(source),
+      'remoteAlbumId': serializer.toJson<String>(remoteAlbumId),
+      'title': serializer.toJson<String>(title),
+      'artistName': serializer.toJson<String>(artistName),
+      'coverUrl': serializer.toJson<String?>(coverUrl),
+      'year': serializer.toJson<int?>(year),
+      'trackCount': serializer.toJson<int?>(trackCount),
+      'likedAt': serializer.toJson<DateTime>(likedAt),
+      'syncedToRemote': serializer.toJson<bool>(syncedToRemote),
+      'pendingOp': serializer.toJson<int?>(pendingOp),
+    };
+  }
+
+  LikedAlbum copyWith({
+    String? id,
+    String? source,
+    String? remoteAlbumId,
+    String? title,
+    String? artistName,
+    Value<String?> coverUrl = const Value.absent(),
+    Value<int?> year = const Value.absent(),
+    Value<int?> trackCount = const Value.absent(),
+    DateTime? likedAt,
+    bool? syncedToRemote,
+    Value<int?> pendingOp = const Value.absent(),
+  }) => LikedAlbum(
+    id: id ?? this.id,
+    source: source ?? this.source,
+    remoteAlbumId: remoteAlbumId ?? this.remoteAlbumId,
+    title: title ?? this.title,
+    artistName: artistName ?? this.artistName,
+    coverUrl: coverUrl.present ? coverUrl.value : this.coverUrl,
+    year: year.present ? year.value : this.year,
+    trackCount: trackCount.present ? trackCount.value : this.trackCount,
+    likedAt: likedAt ?? this.likedAt,
+    syncedToRemote: syncedToRemote ?? this.syncedToRemote,
+    pendingOp: pendingOp.present ? pendingOp.value : this.pendingOp,
+  );
+  LikedAlbum copyWithCompanion(LikedAlbumsCompanion data) {
+    return LikedAlbum(
+      id: data.id.present ? data.id.value : this.id,
+      source: data.source.present ? data.source.value : this.source,
+      remoteAlbumId: data.remoteAlbumId.present
+          ? data.remoteAlbumId.value
+          : this.remoteAlbumId,
+      title: data.title.present ? data.title.value : this.title,
+      artistName: data.artistName.present
+          ? data.artistName.value
+          : this.artistName,
+      coverUrl: data.coverUrl.present ? data.coverUrl.value : this.coverUrl,
+      year: data.year.present ? data.year.value : this.year,
+      trackCount: data.trackCount.present
+          ? data.trackCount.value
+          : this.trackCount,
+      likedAt: data.likedAt.present ? data.likedAt.value : this.likedAt,
+      syncedToRemote: data.syncedToRemote.present
+          ? data.syncedToRemote.value
+          : this.syncedToRemote,
+      pendingOp: data.pendingOp.present ? data.pendingOp.value : this.pendingOp,
+    );
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('LikedAlbum(')
+          ..write('id: $id, ')
+          ..write('source: $source, ')
+          ..write('remoteAlbumId: $remoteAlbumId, ')
+          ..write('title: $title, ')
+          ..write('artistName: $artistName, ')
+          ..write('coverUrl: $coverUrl, ')
+          ..write('year: $year, ')
+          ..write('trackCount: $trackCount, ')
+          ..write('likedAt: $likedAt, ')
+          ..write('syncedToRemote: $syncedToRemote, ')
+          ..write('pendingOp: $pendingOp')
+          ..write(')'))
+        .toString();
+  }
+
+  @override
+  int get hashCode => Object.hash(
+    id,
+    source,
+    remoteAlbumId,
+    title,
+    artistName,
+    coverUrl,
+    year,
+    trackCount,
+    likedAt,
+    syncedToRemote,
+    pendingOp,
+  );
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      (other is LikedAlbum &&
+          other.id == this.id &&
+          other.source == this.source &&
+          other.remoteAlbumId == this.remoteAlbumId &&
+          other.title == this.title &&
+          other.artistName == this.artistName &&
+          other.coverUrl == this.coverUrl &&
+          other.year == this.year &&
+          other.trackCount == this.trackCount &&
+          other.likedAt == this.likedAt &&
+          other.syncedToRemote == this.syncedToRemote &&
+          other.pendingOp == this.pendingOp);
+}
+
+class LikedAlbumsCompanion extends UpdateCompanion<LikedAlbum> {
+  final Value<String> id;
+  final Value<String> source;
+  final Value<String> remoteAlbumId;
+  final Value<String> title;
+  final Value<String> artistName;
+  final Value<String?> coverUrl;
+  final Value<int?> year;
+  final Value<int?> trackCount;
+  final Value<DateTime> likedAt;
+  final Value<bool> syncedToRemote;
+  final Value<int?> pendingOp;
+  final Value<int> rowid;
+  const LikedAlbumsCompanion({
+    this.id = const Value.absent(),
+    this.source = const Value.absent(),
+    this.remoteAlbumId = const Value.absent(),
+    this.title = const Value.absent(),
+    this.artistName = const Value.absent(),
+    this.coverUrl = const Value.absent(),
+    this.year = const Value.absent(),
+    this.trackCount = const Value.absent(),
+    this.likedAt = const Value.absent(),
+    this.syncedToRemote = const Value.absent(),
+    this.pendingOp = const Value.absent(),
+    this.rowid = const Value.absent(),
+  });
+  LikedAlbumsCompanion.insert({
+    required String id,
+    required String source,
+    required String remoteAlbumId,
+    required String title,
+    this.artistName = const Value.absent(),
+    this.coverUrl = const Value.absent(),
+    this.year = const Value.absent(),
+    this.trackCount = const Value.absent(),
+    this.likedAt = const Value.absent(),
+    this.syncedToRemote = const Value.absent(),
+    this.pendingOp = const Value.absent(),
+    this.rowid = const Value.absent(),
+  }) : id = Value(id),
+       source = Value(source),
+       remoteAlbumId = Value(remoteAlbumId),
+       title = Value(title);
+  static Insertable<LikedAlbum> custom({
+    Expression<String>? id,
+    Expression<String>? source,
+    Expression<String>? remoteAlbumId,
+    Expression<String>? title,
+    Expression<String>? artistName,
+    Expression<String>? coverUrl,
+    Expression<int>? year,
+    Expression<int>? trackCount,
+    Expression<DateTime>? likedAt,
+    Expression<bool>? syncedToRemote,
+    Expression<int>? pendingOp,
+    Expression<int>? rowid,
+  }) {
+    return RawValuesInsertable({
+      if (id != null) 'id': id,
+      if (source != null) 'source': source,
+      if (remoteAlbumId != null) 'remote_album_id': remoteAlbumId,
+      if (title != null) 'title': title,
+      if (artistName != null) 'artist_name': artistName,
+      if (coverUrl != null) 'cover_url': coverUrl,
+      if (year != null) 'year': year,
+      if (trackCount != null) 'track_count': trackCount,
+      if (likedAt != null) 'liked_at': likedAt,
+      if (syncedToRemote != null) 'synced_to_remote': syncedToRemote,
+      if (pendingOp != null) 'pending_op': pendingOp,
+      if (rowid != null) 'rowid': rowid,
+    });
+  }
+
+  LikedAlbumsCompanion copyWith({
+    Value<String>? id,
+    Value<String>? source,
+    Value<String>? remoteAlbumId,
+    Value<String>? title,
+    Value<String>? artistName,
+    Value<String?>? coverUrl,
+    Value<int?>? year,
+    Value<int?>? trackCount,
+    Value<DateTime>? likedAt,
+    Value<bool>? syncedToRemote,
+    Value<int?>? pendingOp,
+    Value<int>? rowid,
+  }) {
+    return LikedAlbumsCompanion(
+      id: id ?? this.id,
+      source: source ?? this.source,
+      remoteAlbumId: remoteAlbumId ?? this.remoteAlbumId,
+      title: title ?? this.title,
+      artistName: artistName ?? this.artistName,
+      coverUrl: coverUrl ?? this.coverUrl,
+      year: year ?? this.year,
+      trackCount: trackCount ?? this.trackCount,
+      likedAt: likedAt ?? this.likedAt,
+      syncedToRemote: syncedToRemote ?? this.syncedToRemote,
+      pendingOp: pendingOp ?? this.pendingOp,
+      rowid: rowid ?? this.rowid,
+    );
+  }
+
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    if (id.present) {
+      map['id'] = Variable<String>(id.value);
+    }
+    if (source.present) {
+      map['source'] = Variable<String>(source.value);
+    }
+    if (remoteAlbumId.present) {
+      map['remote_album_id'] = Variable<String>(remoteAlbumId.value);
+    }
+    if (title.present) {
+      map['title'] = Variable<String>(title.value);
+    }
+    if (artistName.present) {
+      map['artist_name'] = Variable<String>(artistName.value);
+    }
+    if (coverUrl.present) {
+      map['cover_url'] = Variable<String>(coverUrl.value);
+    }
+    if (year.present) {
+      map['year'] = Variable<int>(year.value);
+    }
+    if (trackCount.present) {
+      map['track_count'] = Variable<int>(trackCount.value);
+    }
+    if (likedAt.present) {
+      map['liked_at'] = Variable<DateTime>(likedAt.value);
+    }
+    if (syncedToRemote.present) {
+      map['synced_to_remote'] = Variable<bool>(syncedToRemote.value);
+    }
+    if (pendingOp.present) {
+      map['pending_op'] = Variable<int>(pendingOp.value);
+    }
+    if (rowid.present) {
+      map['rowid'] = Variable<int>(rowid.value);
+    }
+    return map;
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('LikedAlbumsCompanion(')
+          ..write('id: $id, ')
+          ..write('source: $source, ')
+          ..write('remoteAlbumId: $remoteAlbumId, ')
+          ..write('title: $title, ')
+          ..write('artistName: $artistName, ')
+          ..write('coverUrl: $coverUrl, ')
+          ..write('year: $year, ')
+          ..write('trackCount: $trackCount, ')
+          ..write('likedAt: $likedAt, ')
+          ..write('syncedToRemote: $syncedToRemote, ')
+          ..write('pendingOp: $pendingOp, ')
+          ..write('rowid: $rowid')
+          ..write(')'))
+        .toString();
+  }
+}
+
 class $HistoryTable extends History with TableInfo<$HistoryTable, HistoryData> {
   @override
   final GeneratedDatabase attachedDatabase;
@@ -9531,6 +10197,7 @@ abstract class _$AppDatabase extends GeneratedDatabase {
   late final $PlaylistsTable playlists = $PlaylistsTable(this);
   late final $PlaylistTracksTable playlistTracks = $PlaylistTracksTable(this);
   late final $LikesTable likes = $LikesTable(this);
+  late final $LikedAlbumsTable likedAlbums = $LikedAlbumsTable(this);
   late final $HistoryTable history = $HistoryTable(this);
   late final $QueueSnapshotsTable queueSnapshots = $QueueSnapshotsTable(this);
   late final $StreamResolutionsTable streamResolutions =
@@ -9594,6 +10261,10 @@ abstract class _$AppDatabase extends GeneratedDatabase {
     'likes_by_state',
     'CREATE INDEX likes_by_state ON likes (state, liked_at)',
   );
+  late final Index likedAlbumsByDate = Index(
+    'liked_albums_by_date',
+    'CREATE INDEX liked_albums_by_date ON liked_albums (liked_at)',
+  );
   late final Index historyByPlayedAt = Index(
     'history_by_played_at',
     'CREATE INDEX history_by_played_at ON history (played_at)',
@@ -9635,6 +10306,7 @@ abstract class _$AppDatabase extends GeneratedDatabase {
     playlists,
     playlistTracks,
     likes,
+    likedAlbums,
     history,
     queueSnapshots,
     streamResolutions,
@@ -9656,6 +10328,7 @@ abstract class _$AppDatabase extends GeneratedDatabase {
     playlistsByKind,
     playlistTracksOrder,
     likesByState,
+    likedAlbumsByDate,
     historyByPlayedAt,
     historyByTrack,
     queueSnapshotsUnique,
@@ -14053,6 +14726,337 @@ typedef $$LikesTableProcessedTableManager =
       Like,
       PrefetchHooks Function({bool localTrackId})
     >;
+typedef $$LikedAlbumsTableCreateCompanionBuilder =
+    LikedAlbumsCompanion Function({
+      required String id,
+      required String source,
+      required String remoteAlbumId,
+      required String title,
+      Value<String> artistName,
+      Value<String?> coverUrl,
+      Value<int?> year,
+      Value<int?> trackCount,
+      Value<DateTime> likedAt,
+      Value<bool> syncedToRemote,
+      Value<int?> pendingOp,
+      Value<int> rowid,
+    });
+typedef $$LikedAlbumsTableUpdateCompanionBuilder =
+    LikedAlbumsCompanion Function({
+      Value<String> id,
+      Value<String> source,
+      Value<String> remoteAlbumId,
+      Value<String> title,
+      Value<String> artistName,
+      Value<String?> coverUrl,
+      Value<int?> year,
+      Value<int?> trackCount,
+      Value<DateTime> likedAt,
+      Value<bool> syncedToRemote,
+      Value<int?> pendingOp,
+      Value<int> rowid,
+    });
+
+class $$LikedAlbumsTableFilterComposer
+    extends Composer<_$AppDatabase, $LikedAlbumsTable> {
+  $$LikedAlbumsTableFilterComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnFilters<String> get id => $composableBuilder(
+    column: $table.id,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get source => $composableBuilder(
+    column: $table.source,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get remoteAlbumId => $composableBuilder(
+    column: $table.remoteAlbumId,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get title => $composableBuilder(
+    column: $table.title,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get artistName => $composableBuilder(
+    column: $table.artistName,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get coverUrl => $composableBuilder(
+    column: $table.coverUrl,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get year => $composableBuilder(
+    column: $table.year,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get trackCount => $composableBuilder(
+    column: $table.trackCount,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<DateTime> get likedAt => $composableBuilder(
+    column: $table.likedAt,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<bool> get syncedToRemote => $composableBuilder(
+    column: $table.syncedToRemote,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get pendingOp => $composableBuilder(
+    column: $table.pendingOp,
+    builder: (column) => ColumnFilters(column),
+  );
+}
+
+class $$LikedAlbumsTableOrderingComposer
+    extends Composer<_$AppDatabase, $LikedAlbumsTable> {
+  $$LikedAlbumsTableOrderingComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnOrderings<String> get id => $composableBuilder(
+    column: $table.id,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get source => $composableBuilder(
+    column: $table.source,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get remoteAlbumId => $composableBuilder(
+    column: $table.remoteAlbumId,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get title => $composableBuilder(
+    column: $table.title,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get artistName => $composableBuilder(
+    column: $table.artistName,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get coverUrl => $composableBuilder(
+    column: $table.coverUrl,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get year => $composableBuilder(
+    column: $table.year,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get trackCount => $composableBuilder(
+    column: $table.trackCount,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<DateTime> get likedAt => $composableBuilder(
+    column: $table.likedAt,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<bool> get syncedToRemote => $composableBuilder(
+    column: $table.syncedToRemote,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get pendingOp => $composableBuilder(
+    column: $table.pendingOp,
+    builder: (column) => ColumnOrderings(column),
+  );
+}
+
+class $$LikedAlbumsTableAnnotationComposer
+    extends Composer<_$AppDatabase, $LikedAlbumsTable> {
+  $$LikedAlbumsTableAnnotationComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  GeneratedColumn<String> get id =>
+      $composableBuilder(column: $table.id, builder: (column) => column);
+
+  GeneratedColumn<String> get source =>
+      $composableBuilder(column: $table.source, builder: (column) => column);
+
+  GeneratedColumn<String> get remoteAlbumId => $composableBuilder(
+    column: $table.remoteAlbumId,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get title =>
+      $composableBuilder(column: $table.title, builder: (column) => column);
+
+  GeneratedColumn<String> get artistName => $composableBuilder(
+    column: $table.artistName,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get coverUrl =>
+      $composableBuilder(column: $table.coverUrl, builder: (column) => column);
+
+  GeneratedColumn<int> get year =>
+      $composableBuilder(column: $table.year, builder: (column) => column);
+
+  GeneratedColumn<int> get trackCount => $composableBuilder(
+    column: $table.trackCount,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<DateTime> get likedAt =>
+      $composableBuilder(column: $table.likedAt, builder: (column) => column);
+
+  GeneratedColumn<bool> get syncedToRemote => $composableBuilder(
+    column: $table.syncedToRemote,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<int> get pendingOp =>
+      $composableBuilder(column: $table.pendingOp, builder: (column) => column);
+}
+
+class $$LikedAlbumsTableTableManager
+    extends
+        RootTableManager<
+          _$AppDatabase,
+          $LikedAlbumsTable,
+          LikedAlbum,
+          $$LikedAlbumsTableFilterComposer,
+          $$LikedAlbumsTableOrderingComposer,
+          $$LikedAlbumsTableAnnotationComposer,
+          $$LikedAlbumsTableCreateCompanionBuilder,
+          $$LikedAlbumsTableUpdateCompanionBuilder,
+          (
+            LikedAlbum,
+            BaseReferences<_$AppDatabase, $LikedAlbumsTable, LikedAlbum>,
+          ),
+          LikedAlbum,
+          PrefetchHooks Function()
+        > {
+  $$LikedAlbumsTableTableManager(_$AppDatabase db, $LikedAlbumsTable table)
+    : super(
+        TableManagerState(
+          db: db,
+          table: table,
+          createFilteringComposer: () =>
+              $$LikedAlbumsTableFilterComposer($db: db, $table: table),
+          createOrderingComposer: () =>
+              $$LikedAlbumsTableOrderingComposer($db: db, $table: table),
+          createComputedFieldComposer: () =>
+              $$LikedAlbumsTableAnnotationComposer($db: db, $table: table),
+          updateCompanionCallback:
+              ({
+                Value<String> id = const Value.absent(),
+                Value<String> source = const Value.absent(),
+                Value<String> remoteAlbumId = const Value.absent(),
+                Value<String> title = const Value.absent(),
+                Value<String> artistName = const Value.absent(),
+                Value<String?> coverUrl = const Value.absent(),
+                Value<int?> year = const Value.absent(),
+                Value<int?> trackCount = const Value.absent(),
+                Value<DateTime> likedAt = const Value.absent(),
+                Value<bool> syncedToRemote = const Value.absent(),
+                Value<int?> pendingOp = const Value.absent(),
+                Value<int> rowid = const Value.absent(),
+              }) => LikedAlbumsCompanion(
+                id: id,
+                source: source,
+                remoteAlbumId: remoteAlbumId,
+                title: title,
+                artistName: artistName,
+                coverUrl: coverUrl,
+                year: year,
+                trackCount: trackCount,
+                likedAt: likedAt,
+                syncedToRemote: syncedToRemote,
+                pendingOp: pendingOp,
+                rowid: rowid,
+              ),
+          createCompanionCallback:
+              ({
+                required String id,
+                required String source,
+                required String remoteAlbumId,
+                required String title,
+                Value<String> artistName = const Value.absent(),
+                Value<String?> coverUrl = const Value.absent(),
+                Value<int?> year = const Value.absent(),
+                Value<int?> trackCount = const Value.absent(),
+                Value<DateTime> likedAt = const Value.absent(),
+                Value<bool> syncedToRemote = const Value.absent(),
+                Value<int?> pendingOp = const Value.absent(),
+                Value<int> rowid = const Value.absent(),
+              }) => LikedAlbumsCompanion.insert(
+                id: id,
+                source: source,
+                remoteAlbumId: remoteAlbumId,
+                title: title,
+                artistName: artistName,
+                coverUrl: coverUrl,
+                year: year,
+                trackCount: trackCount,
+                likedAt: likedAt,
+                syncedToRemote: syncedToRemote,
+                pendingOp: pendingOp,
+                rowid: rowid,
+              ),
+          withReferenceMapper: (p0) => p0
+              .map(
+                (e) => (
+                  e.readTable<$LikedAlbumsTable, LikedAlbum>(table),
+                  BaseReferences<_$AppDatabase, $LikedAlbumsTable, LikedAlbum>(
+                    db,
+                    table,
+                    e,
+                  ),
+                ),
+              )
+              .toList(),
+          prefetchHooksCallback: null,
+        ),
+      );
+}
+
+typedef $$LikedAlbumsTableProcessedTableManager =
+    ProcessedTableManager<
+      _$AppDatabase,
+      $LikedAlbumsTable,
+      LikedAlbum,
+      $$LikedAlbumsTableFilterComposer,
+      $$LikedAlbumsTableOrderingComposer,
+      $$LikedAlbumsTableAnnotationComposer,
+      $$LikedAlbumsTableCreateCompanionBuilder,
+      $$LikedAlbumsTableUpdateCompanionBuilder,
+      (
+        LikedAlbum,
+        BaseReferences<_$AppDatabase, $LikedAlbumsTable, LikedAlbum>,
+      ),
+      LikedAlbum,
+      PrefetchHooks Function()
+    >;
 typedef $$HistoryTableCreateCompanionBuilder = HistoryCompanion Function({
   Value<int> id,
   required String localTrackId,
@@ -17081,6 +18085,8 @@ class $AppDatabaseManager {
       $$PlaylistTracksTableTableManager(_db, _db.playlistTracks);
   $$LikesTableTableManager get likes =>
       $$LikesTableTableManager(_db, _db.likes);
+  $$LikedAlbumsTableTableManager get likedAlbums =>
+      $$LikedAlbumsTableTableManager(_db, _db.likedAlbums);
   $$HistoryTableTableManager get history =>
       $$HistoryTableTableManager(_db, _db.history);
   $$QueueSnapshotsTableTableManager get queueSnapshots =>

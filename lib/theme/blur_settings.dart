@@ -14,9 +14,13 @@ final class BlurSettings {
   bool get hasCover => cover > 0;
 
   factory BlurSettings.fromPrefs(Prefs prefs) => BlurSettings(
-    bottom: prefs.blurBottom,
-    top: prefs.blurTop,
-    cover: prefs.blurCover,
+    bottom: prefs.reducedEffects ? 0 : prefs.blurBottom,
+    top: prefs.reducedEffects ? 0 : prefs.blurTop,
+    // Кэшированное фоновое размытие почти ничего не стоит на GPU, поэтому в
+    // лёгком режиме просто ограничиваем его мягким радиусом вместо полного Blur.
+    cover: prefs.reducedEffects
+        ? (prefs.blurCover > 0 ? 12 : 0)
+        : prefs.blurCover,
   );
 }
 

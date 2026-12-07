@@ -1,3 +1,4 @@
+import 'package:flutter/gestures.dart' show kTouchSlop;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -91,7 +92,7 @@ class _PressableScaleState extends State<PressableScale>
     },
     onPointerMove: (event) {
       final down = _down;
-      if (down != null && (event.position - down).distance > 12) {
+      if (down != null && (event.position - down).distance > kTouchSlop) {
         _down = null;
         _setPressed(false);
       }

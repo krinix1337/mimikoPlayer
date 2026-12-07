@@ -7,8 +7,8 @@ import '../../app_providers.dart';
 import '../../l10n/app_localizations.dart';
 import '../../core/sources/source_id.dart';
 import '../../sources/soundcloud/soundcloud_source.dart';
-import 'playlist_link_fetcher.dart';
 import 'track_list_importer.dart';
+import '../../widgets/expressive_cards.dart';
 import '../../widgets/wavy_slider.dart';
 
 /// [byLink] — отдельный перенос по ссылке на открытый плейлист: только
@@ -16,19 +16,22 @@ import '../../widgets/wavy_slider.dart';
 Future<TrackListImportResult?> showTrackListImportSheet(
   BuildContext context, {
   bool byLink = false,
+  String? initialLink,
 }) => showModalBottomSheet<TrackListImportResult>(
   context: context,
   isScrollControlled: true,
   useSafeArea: true,
   useRootNavigator: true,
   showDragHandle: true,
-  builder: (_) => _TrackListSheet(byLink: byLink),
+  backgroundColor: Theme.of(context).colorScheme.surfaceContainerHigh,
+  builder: (_) => _TrackListSheet(byLink: byLink, initialLink: initialLink),
 );
 
 class _TrackListSheet extends ConsumerStatefulWidget {
-  const _TrackListSheet({required this.byLink});
+  const _TrackListSheet({required this.byLink, this.initialLink});
 
   final bool byLink;
+  final String? initialLink;
 
   @override
   ConsumerState<_TrackListSheet> createState() => _TrackListSheetState();
@@ -45,6 +48,15 @@ class _TrackListSheetState extends ConsumerState<_TrackListSheet> {
   int _total = 0;
 
   @override
+  void initState() {
+    super.initState();
+    final initial = widget.initialLink?.trim();
+    if (initial != null && initial.isNotEmpty) {
+      _link.text = initial;
+    }
+  }
+
+  @override
   void dispose() {
     _disposed = true;
     _title.dispose();
@@ -53,61 +65,97 @@ class _TrackListSheetState extends ConsumerState<_TrackListSheet> {
     super.dispose();
   }
 
-  /// Ссылка на плейлист: Яндекс открываем сразу, чужой сервис превращаем
-  /// в строки и дальше переносим как обычный список. false — дальше не идём.
-  Future<bool> _fromLink() async {
-    final l = AppLocalizations.of(context);
-    setState(() {
-      _busy = true;
-      _error = null;
-    });
-    final registry = ref.read(appServicesProvider).registry;
-    final soundCloud = registry.byId(SourceId.soundcloud);
-    PlaylistLinkResult? found;
-    final fetcher = PlaylistLinkFetcher(
-      soundCloud: soundCloud is SoundCloudSource ? soundCloud : null,
+  void _finishImport(
+    TrackListImportResult result,
+    AppLocalizations l,
+    ScaffoldMessengerState messenger,
+  ) {
+    ref.invalidate(playlistsProvider);
+    Navigator.of(context).pop(result);
+    messenger.showSnackBar(
+      SnackBar(content: Text(l.importDone(result.matched, result.skipped, 1))),
     );
-    try {
-      found = await fetcher.fetch(_link.text);
-    } on Object {
-      found = null;
-    } finally {
-      fetcher.dispose();
-    }
-    if (!mounted) return false;
-    setState(() => _busy = false);
-    switch (found) {
-      case PlaylistLinkYandex(:final remotePlaylistId):
-        Navigator.of(context).pop(
-          TrackListImportResult(
-            matched: 0,
-            skipped: 0,
-            playlistId: 'yandex:$remotePlaylistId',
-          ),
-        );
-        return false;
-      case PlaylistLinkRows(:final title, :final rows):
-        if (_title.text.trim().isEmpty) _title.text = title;
-        _lines.text = rows.join('\n');
-        return true;
-      case null:
-        setState(() => _error = l.importLinkFailed);
-        return false;
-    }
   }
 
   Future<void> _run() async {
     final l = AppLocalizations.of(context);
     final messenger = ScaffoldMessenger.of(context);
     if (_busy) return;
-    if (_link.text.trim().isNotEmpty && !await _fromLink()) return;
-    if (!mounted) return;
+    final services = ref.read(appServicesProvider);
+    final yandex = ref.read(yandexSourceProvider);
+    final rawSc = services.registry.byId(SourceId.soundcloud);
+    final soundCloud = rawSc is SoundCloudSource ? rawSc : null;
+    final yandexReady = yandex != null && yandex.auth.isReady;
+    final importer = TrackListImporter(
+      yandex: yandexReady ? yandex : null,
+      soundCloud: soundCloud,
+      db: services.db,
+    );
+
+    if (widget.byLink) {
+      final rawLink = _link.text.trim();
+      if (rawLink.isEmpty) {
+        setState(() => _error = l.importLinkEmpty);
+        return;
+      }
+      setState(() {
+        _busy = true;
+        _error = null;
+        _done = 0;
+        _total = 0;
+      });
+      try {
+        final outcome = await importer.importLink(
+          rawLink,
+          isCancelled: () => _disposed || !mounted,
+          onProgress: (done, total) {
+            if (mounted) {
+              setState(() {
+                _done = done;
+                _total = total;
+              });
+            }
+          },
+        );
+        if (!mounted) return;
+        switch (outcome) {
+          case LinkImportInvalid():
+            setState(() {
+              _busy = false;
+              _error = l.importLinkFailed;
+            });
+          case LinkImportNoSources():
+            setState(() {
+              _busy = false;
+              _error = l.importYandexRequired;
+            });
+          case LinkImportOpenYandex(:final playlistId):
+            Navigator.of(context).pop(
+              TrackListImportResult(
+                matched: 0,
+                skipped: 0,
+                playlistId: playlistId,
+              ),
+            );
+          case LinkImportCompleted(:final result):
+            _finishImport(result, l, messenger);
+        }
+      } on Object {
+        if (mounted) {
+          setState(() {
+            _busy = false;
+            _error = l.importFailed;
+          });
+        }
+      }
+      return;
+    }
+
     if (_lines.text.trim().isEmpty) {
       setState(() => _error = l.importListEmpty);
       return;
     }
-    final yandex = ref.read(yandexSourceProvider);
-    if (yandex == null || !yandex.auth.isReady) {
+    if (!yandexReady && soundCloud == null) {
       setState(() => _error = l.importYandexRequired);
       return;
     }
@@ -118,31 +166,21 @@ class _TrackListSheetState extends ConsumerState<_TrackListSheet> {
       _total = 0;
     });
     try {
-      final result =
-          await TrackListImporter(
-            yandex: yandex,
-            db: ref.read(appServicesProvider).db,
-          ).import(
-            title: _title.text,
-            text: _lines.text,
-            isCancelled: () => _disposed || !mounted,
-            onProgress: (done, total) {
-              if (mounted) {
-                setState(() {
-                  _done = done;
-                  _total = total;
-                });
-              }
-            },
-          );
-      if (!mounted) return;
-      ref.invalidate(playlistsProvider);
-      Navigator.of(context).pop(result);
-      messenger.showSnackBar(
-        SnackBar(
-          content: Text(l.importDone(result.matched, result.skipped, 1)),
-        ),
+      final result = await importer.import(
+        title: _title.text,
+        text: _lines.text,
+        isCancelled: () => _disposed || !mounted,
+        onProgress: (done, total) {
+          if (mounted) {
+            setState(() {
+              _done = done;
+              _total = total;
+            });
+          }
+        },
       );
+      if (!mounted) return;
+      _finishImport(result, l, messenger);
     } on Object {
       if (mounted) {
         setState(() {
@@ -166,10 +204,18 @@ class _TrackListSheetState extends ConsumerState<_TrackListSheet> {
           prefixIcon: prefix,
           alignLabelWithHint: true,
           filled: true,
-          fillColor: scheme.surfaceContainerHigh,
+          fillColor: expressiveSheetCardColor(scheme),
           border: OutlineInputBorder(
             borderRadius: BorderRadius.circular(16),
-            borderSide: BorderSide.none,
+            borderSide: BorderSide(
+              color: scheme.outlineVariant.withValues(alpha: 0.35),
+            ),
+          ),
+          enabledBorder: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(16),
+            borderSide: BorderSide(
+              color: scheme.outlineVariant.withValues(alpha: 0.35),
+            ),
           ),
         );
     final content = Column(
@@ -178,17 +224,17 @@ class _TrackListSheetState extends ConsumerState<_TrackListSheet> {
       children: [
         Row(
           children: [
-            Container(
-              width: 42,
-              height: 42,
-              decoration: BoxDecoration(
-                color: scheme.primaryContainer,
-                borderRadius: BorderRadius.circular(14),
-              ),
+            ExpressiveShapeBadge(
+              size: 42,
+              lobes: 9,
+              depth: 0.08,
+              spin: false,
+              backgroundColor: scheme.primaryContainer,
               child: Icon(
                 byLink
                     ? Icons.link_rounded
                     : Icons.format_list_bulleted_rounded,
+                size: 20,
                 color: scheme.onPrimaryContainer,
               ),
             ),
@@ -196,7 +242,9 @@ class _TrackListSheetState extends ConsumerState<_TrackListSheet> {
             Expanded(
               child: Text(
                 byLink ? l.importLinkTitle : l.importList,
-                style: theme.textTheme.titleLarge,
+                style: theme.textTheme.titleLarge?.copyWith(
+                  fontWeight: FontWeight.w700,
+                ),
               ),
             ),
           ],

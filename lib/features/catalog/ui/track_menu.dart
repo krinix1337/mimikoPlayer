@@ -7,6 +7,7 @@ import 'package:go_router/go_router.dart';
 import '../../../app_providers.dart';
 import '../../../core/content/artist_blocklist.dart';
 import '../artist_block_action.dart';
+import '../track_share.dart';
 import '../../../core/db/daos/library_dao.dart';
 import '../../../core/logging/app_logger.dart';
 import '../../../core/sources/source_id.dart';
@@ -15,7 +16,9 @@ import '../../../features/library/library_actions.dart';
 import '../../../features/library/playlist_create.dart';
 import '../../../l10n/app_localizations.dart';
 import '../../../router/routes.dart';
+import '../../../theme/app_motion.dart';
 import '../../../widgets/expandable_bottom_sheet.dart';
+import '../../../widgets/expressive_cards.dart';
 import '../../../widgets/pressable.dart';
 import '../../../widgets/track_cover.dart';
 import 'track_details_sheet.dart';
@@ -31,6 +34,7 @@ Future<void> showTrackMenu(
   String? artistName,
   String? coverUrl,
   int? durationSec,
+  bool closePlayer = false,
 }) {
   final l = AppLocalizations.of(context);
   final services = ref.read(appServicesProvider);
@@ -44,12 +48,23 @@ Future<void> showTrackMenu(
     context: context,
     showDragHandle: true,
     isScrollControlled: true,
+    constraints: BoxConstraints(
+      maxHeight: MediaQuery.sizeOf(context).height * 0.88,
+    ),
+    backgroundColor: Theme.of(context).colorScheme.surfaceContainerHigh,
     builder: (sheetContext) => SafeArea(
       child: FutureBuilder(
         future: () async {
           final track = await services.db.tracksDao.byId(localTrackId);
           final liked = await services.db.libraryDao.likeState(localTrackId);
-          final artist = await services.db.tracksDao.mainArtistOf(localTrackId);
+          final allArtists = await services.db.tracksDao.artistsOf(
+            localTrackId,
+          );
+          final artist = allArtists.firstOrNull;
+          final yandexArtists = [
+            for (final item in allArtists)
+              if (isYandexNumericId(item.remoteId)) item,
+          ];
           final albumId = await services.db.tracksDao.albumRemoteIdOf(
             localTrackId,
           );
@@ -82,6 +97,7 @@ Future<void> showTrackMenu(
             remoteTrackId,
             remoteSource,
             yandexTrackId,
+            yandexArtists,
           );
         }(),
         builder: (context, snapshot) {
@@ -95,6 +111,8 @@ Future<void> showTrackMenu(
           final remoteTrackId = data?.$7;
           final remoteSource = data?.$8;
           final yandexTrackId = data?.$9;
+          final yandexArtists =
+              data?.$10 ?? const <({String name, String remoteId})>[];
           final shownTitle = track?.title.isNotEmpty == true
               ? track!.title
               : (title?.isNotEmpty == true ? title! : localTrackId);
@@ -158,13 +176,24 @@ Future<void> showTrackMenu(
                         label: liked == 1 ? l.commonUnlike : l.menuLike,
                         highlighted: liked == 1,
                         onTap: () async {
-                          await LibraryActions(services)
-                              .setFeedback(localTrackId, liked == 1 ? 0 : 1);
+                          final next = liked == 1 ? 0 : 1;
+                          Navigator.of(sheetContext).pop();
+                          final actions = LibraryActions(services);
+                          final previous = await actions.setFeedbackLocal(
+                            localTrackId,
+                            next,
+                          );
                           await controller.refreshLikedState();
-                          if (context.mounted) ref.invalidate(collectionProvider);
-                          if (sheetContext.mounted) {
-                            Navigator.of(sheetContext).pop();
+                          if (hostContext.mounted) {
+                            ref.invalidate(collectionProvider);
                           }
+                          unawaited(
+                            actions.syncFeedbackRemote(
+                              localTrackId,
+                              next,
+                              previous: previous,
+                            ),
+                          );
                         },
                       ),
                       _MenuCircle(
@@ -179,122 +208,127 @@ Future<void> showTrackMenu(
                         icon: Icons.thumb_down_alt_outlined,
                         label: l.menuDislike,
                         highlighted: liked == -1,
+                        destructive: true,
                         onTap: () async {
-                          await LibraryActions(services)
-                              .setFeedback(localTrackId, liked == -1 ? 0 : -1);
-                          await controller.refreshLikedState();
-                          if (context.mounted) ref.invalidate(collectionProvider);
-                          if (sheetContext.mounted) {
-                            Navigator.of(sheetContext).pop();
+                          final next = liked == -1 ? 0 : -1;
+                          Navigator.of(sheetContext).pop();
+                          final actions = LibraryActions(services);
+                          final previous = await actions.setFeedbackLocal(
+                            localTrackId,
+                            next,
+                          );
+                          if (next == -1 &&
+                              controller.snapshot.current?.localTrackId ==
+                                  localTrackId) {
+                            unawaited(controller.dropCurrent());
+                          } else {
+                            await controller.refreshLikedState();
                           }
+                          if (hostContext.mounted) {
+                            ref.invalidate(collectionProvider);
+                          }
+                          unawaited(
+                            actions.syncFeedbackRemote(
+                              localTrackId,
+                              next,
+                              previous: previous,
+                            ),
+                          );
                         },
                       ),
                     ],
                   ),
                 ),
-                const SizedBox(height: 8),
-                ListTile(
-                  leading: const Icon(Icons.playlist_play_rounded),
-                  title: Text(l.menuPlayNext),
-                  onTap: () {
-                    Navigator.of(sheetContext).pop();
-                    controller.playNext(localTrackId);
-                  },
-                ),
-                ListTile(
-                  leading: const Icon(Icons.queue_music_rounded),
-                  title: Text(l.menuAddQueue),
-                  onTap: () {
-                    Navigator.of(sheetContext).pop();
-                    controller.enqueue(localTrackId);
-                  },
-                ),
-                if (shownArtist.isNotEmpty)
-                  ListenableBuilder(
-                    listenable: ArtistBlocklist.instance,
-                    builder: (context, _) {
-                      final blocked = ArtistBlocklist.instance.isBlockedName(
-                        shownArtist,
-                      );
-                      return ListTile(
-                        leading: const Icon(Icons.block_rounded),
-                        title: Text(blocked ? l.artistUnblock : l.artistBlock),
-                        onTap: () {
-                          Navigator.of(sheetContext).pop();
-                          unawaited(
-                            toggleArtistBlock(hostContext, ref, shownArtist),
-                          );
-                        },
-                      );
-                    },
-                  ),
-                // Для любого трека, включая файлы из памяти: они уходят в
-                // плейлисты на устройстве.
-                ListTile(
-                  leading: const Icon(Icons.playlist_add_rounded),
-                  title: Text(l.menuAddToPlaylist),
-                  onTap: () {
-                    Navigator.of(sheetContext).pop();
-                    unawaited(
-                      _showAddToPlaylist(
-                        hostContext,
-                        ref,
-                        localTrackId,
-                        yandexTrackId: yandexTrackId,
-                        albumId: albumId,
-                        linkSource: remoteSource ?? SourceId.local.wire,
-                        linkRemoteId: remoteTrackId ?? localTrackId,
-                      ),
-                    );
-                  },
-                ),
-                Consumer(
-                  builder: (context, ref, _) {
-                    final status = ref.watch(
-                      downloadStatusProvider(localTrackId),
-                    );
-                    final downloading =
-                        status?.phase == DownloadPhase.downloading;
-                    final paused = status?.phase == DownloadPhase.paused;
-                    final complete =
-                        status?.phase == DownloadPhase.complete ||
-                        (status == null && wasDownloaded);
-                    final percent = status?.progress == null
-                        ? null
-                        : (status!.progress! * 100).round();
+                const SizedBox(height: 12),
+                _MenuCardGroup(
+                  children: [
+                    ListTile(
+                      leading: const _MenuLeadingIcon(Icons.playlist_play_rounded),
+                      title: Text(l.menuPlayNext),
+                      onTap: () {
+                        Navigator.of(sheetContext).pop();
+                        controller.playNext(localTrackId);
+                      },
+                    ),
+                    ListTile(
+                      leading: const _MenuLeadingIcon(Icons.queue_music_rounded),
+                      title: Text(l.menuAddQueue),
+                      onTap: () {
+                        Navigator.of(sheetContext).pop();
+                        controller.enqueue(localTrackId);
+                      },
+                    ),
+                    // Для любого трека, включая файлы из памяти: они уходят в
+                    // плейлисты на устройстве.
+                    ListTile(
+                      leading: const _MenuLeadingIcon(Icons.playlist_add_rounded),
+                      title: Text(l.menuAddToPlaylist),
+                      trailing: const Icon(Icons.chevron_right_rounded, size: 18),
+                      onTap: () {
+                        Navigator.of(sheetContext).pop();
+                        unawaited(
+                          _showAddToPlaylist(
+                            hostContext,
+                            ref,
+                            localTrackId,
+                            yandexTrackId: yandexTrackId,
+                            albumId: albumId,
+                            linkSource: remoteSource ?? SourceId.local.wire,
+                            linkRemoteId: remoteTrackId ?? localTrackId,
+                          ),
+                        );
+                      },
+                    ),
+                    Consumer(
+                      builder: (context, ref, _) {
+                        final status = ref.watch(
+                          downloadStatusProvider(localTrackId),
+                        );
+                        final downloading =
+                            status?.phase == DownloadPhase.downloading;
+                        final paused = status?.phase == DownloadPhase.paused;
+                        final complete =
+                            status?.phase == DownloadPhase.complete ||
+                            (status == null && wasDownloaded);
+                        final percent = status?.progress == null
+                            ? null
+                            : (status!.progress! * 100).round();
 
-                    final label = switch (status?.phase) {
-                      DownloadPhase.downloading =>
-                        percent == null
-                            ? l.menuDownloading
-                            : l.downloadProgress(percent),
-                      DownloadPhase.complete => l.menuDownloaded,
-                      DownloadPhase.failed => l.menuDownloadRetry,
-                      // Пропущенный трек всё равно можно попробовать вручную,
-                      // а причину показывает подзаголовок.
-                      DownloadPhase.skipped => l.playerDownload,
-                      DownloadPhase.paused => l.downloadsPaused,
-                      null => complete ? l.menuDownloaded : l.playerDownload,
-                    };
-                    final icon = downloading
-                        ? Icons.downloading_rounded
-                        : paused
-                        ? Icons.pause_circle_outline_rounded
-                        : complete
-                        ? Icons.offline_pin_rounded
-                        : Icons.download_rounded;
+                        final label = switch (status?.phase) {
+                          DownloadPhase.downloading =>
+                            percent == null
+                                ? l.menuDownloading
+                                : l.downloadProgress(percent),
+                          DownloadPhase.complete => l.menuDownloaded,
+                          DownloadPhase.failed => l.menuDownloadRetry,
+                          // Пропущенный трек всё равно можно попробовать вручную,
+                          // а причину показывает подзаголовок.
+                          DownloadPhase.skipped => l.playerDownload,
+                          DownloadPhase.paused => l.downloadsPaused,
+                          null => complete ? l.menuDownloaded : l.playerDownload,
+                        };
+                        final icon = downloading
+                            ? Icons.downloading_rounded
+                            : paused
+                            ? Icons.pause_circle_outline_rounded
+                            : complete
+                            ? Icons.offline_pin_rounded
+                            : Icons.download_rounded;
 
-                    return Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        ListTile(
+                        return ListTile(
                           enabled: hasRemote && !downloading,
-                          leading: Icon(icon),
+                          leading: _MenuLeadingIcon(
+                            icon,
+                            highlighted: complete,
+                          ),
                           title: Text(label),
                           subtitle: downloading
-                              ? WavyProgress(
-                                  value: status?.progress ?? 0,
-                                  playing: true,
+                              ? Padding(
+                                  padding: const EdgeInsets.only(top: 4),
+                                  child: WavyProgress(
+                                    value: status?.progress ?? 0,
+                                    playing: true,
+                                  ),
                                 )
                               : status?.phase == DownloadPhase.failed ||
                                     status?.phase == DownloadPhase.skipped
@@ -342,37 +376,119 @@ Future<void> showTrackMenu(
                                     }
                                   }
                                 },
+                        );
+                      },
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                _MenuCardGroup(
+                  children: [
+                    ListTile(
+                      leading: const _MenuLeadingIcon(Icons.share_rounded),
+                      title: Text(l.collectionShare),
+                      onTap: () {
+                        Navigator.of(sheetContext).pop();
+                        unawaited(shareTrackById(ref, localTrackId));
+                      },
+                    ),
+                    if (yandexArtists.isNotEmpty)
+                      ListTile(
+                        leading: const _MenuLeadingIcon(
+                          Icons.person_outline_rounded,
                         ),
-                      ],
-                    );
-                  },
+                        title: Text(l.artistOpen),
+                        trailing: const Icon(
+                          Icons.chevron_right_rounded,
+                          size: 18,
+                        ),
+                        onTap: () {
+                          final router = GoRouter.of(hostContext);
+                          Navigator.of(sheetContext).pop();
+                          if (yandexArtists.length == 1) {
+                            pushShellRoute(
+                              router,
+                              Routes.artistFor(yandexArtists.first.remoteId),
+                              closePlayer: closePlayer,
+                            );
+                          } else if (hostContext.mounted) {
+                            unawaited(
+                              showArtistPickerSheet(
+                                hostContext,
+                                yandexArtists,
+                                onPicked: (remoteId) => pushShellRoute(
+                                  router,
+                                  Routes.artistFor(remoteId),
+                                  closePlayer: closePlayer,
+                                ),
+                              ),
+                            );
+                          }
+                        },
+                      ),
+                    if (albumId != null && albumId.isNotEmpty)
+                      ListTile(
+                        leading: const _MenuLeadingIcon(Icons.album_outlined),
+                        title: Text(l.albumOpen),
+                        trailing: const Icon(
+                          Icons.chevron_right_rounded,
+                          size: 18,
+                        ),
+                        onTap: () {
+                          final router = GoRouter.of(hostContext);
+                          Navigator.of(sheetContext).pop();
+                          pushShellRoute(
+                            router,
+                            Routes.albumFor(albumId),
+                            closePlayer: closePlayer,
+                          );
+                        },
+                      ),
+                    if (shownArtist.isNotEmpty)
+                      ListenableBuilder(
+                        listenable: ArtistBlocklist.instance,
+                        builder: (context, _) {
+                          final blocked = ArtistBlocklist.instance
+                              .isBlockedName(shownArtist);
+                          return ListTile(
+                            leading: _MenuLeadingIcon(
+                              Icons.block_rounded,
+                              destructive: !blocked,
+                              highlighted: blocked,
+                            ),
+                            title: Text(
+                              blocked ? l.artistUnblock : l.artistBlock,
+                            ),
+                            onTap: () {
+                              Navigator.of(sheetContext).pop();
+                              unawaited(
+                                toggleArtistBlock(
+                                  hostContext,
+                                  ref,
+                                  shownArtist,
+                                ),
+                              );
+                            },
+                          );
+                        },
+                      ),
+                    ListTile(
+                      leading: const _MenuLeadingIcon(
+                        Icons.info_outline_rounded,
+                      ),
+                      title: Text(l.menuDetails),
+                      trailing: const Icon(
+                        Icons.chevron_right_rounded,
+                        size: 18,
+                      ),
+                      onTap: () {
+                        Navigator.of(sheetContext).pop();
+                        showTrackDetails(context, ref, localTrackId);
+                      },
+                    ),
+                  ],
                 ),
-                if (artist != null && artist.remoteId.isNotEmpty)
-                  ListTile(
-                    leading: const Icon(Icons.person_outline_rounded),
-                    title: Text(l.artistOpen),
-                    onTap: () {
-                      Navigator.of(sheetContext).pop();
-                      context.push(Routes.artistFor(artist.remoteId));
-                    },
-                  ),
-                if (albumId != null && albumId.isNotEmpty)
-                  ListTile(
-                    leading: const Icon(Icons.album_outlined),
-                    title: Text(l.albumOpen),
-                    onTap: () {
-                      Navigator.of(sheetContext).pop();
-                      context.push(Routes.albumFor(albumId));
-                    },
-                  ),
-                ListTile(
-                  leading: const Icon(Icons.info_outline_rounded),
-                  title: Text(l.menuDetails),
-                  onTap: () {
-                    Navigator.of(sheetContext).pop();
-                    showTrackDetails(context, ref, localTrackId);
-                  },
-                ),
+                const SizedBox(height: 14),
               ],
             ),
           );
@@ -451,6 +567,8 @@ Future<void> _showAddToPlaylist(
     ),
   );
 
+  final outer = Motion.of(context).prefs.corner.radius.clamp(12.0, 20.0);
+
   Widget playlistTile(
     BuildContext sheetContext,
     PlaylistOverview playlist, {
@@ -458,28 +576,58 @@ Future<void> _showAddToPlaylist(
   }) {
     final cover = playlist.coverUrl;
     final hasCover = cover != null && cover.isNotEmpty;
-    return ListTile(
-      contentPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 2),
-      leading: hasCover
-          ? TrackCover(url: cover, size: 46, radius: 10)
-          : Container(
-              width: 46,
-              height: 46,
-              decoration: BoxDecoration(
-                color: scheme.surfaceContainerHighest,
-                borderRadius: BorderRadius.circular(10),
-              ),
-              child: Icon(fallbackIcon, color: scheme.onSurfaceVariant),
+    final sub = [
+      l.commonTrackCount(playlist.trackCount),
+      if (playlist.source == SourceId.local.wire) l.collectionLocalTag,
+    ].join(' · ');
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 0, 16, 6),
+      child: PressableScale(
+        minScale: 0.985,
+        child: Material(
+          color: expressiveSheetCardColor(scheme),
+          borderRadius: BorderRadius.circular(outer),
+          clipBehavior: Clip.antiAlias,
+          child: ListTile(
+            contentPadding: const EdgeInsets.symmetric(
+              horizontal: 12,
+              vertical: 4,
             ),
-      title: Text(
-        playlist.title,
-        maxLines: 1,
-        overflow: TextOverflow.ellipsis,
+            leading: hasCover
+                ? TrackCover(url: cover, size: 48, radius: 10)
+                : Container(
+                    width: 48,
+                    height: 48,
+                    decoration: BoxDecoration(
+                      color: scheme.surfaceContainerHigh,
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: Icon(
+                      fallbackIcon,
+                      color: scheme.onSurfaceVariant,
+                    ),
+                  ),
+            title: Text(
+              playlist.title,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
+            subtitle: Text(
+              sub,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
+            trailing: Icon(
+              Icons.chevron_right_rounded,
+              size: 18,
+              color: scheme.onSurfaceVariant,
+            ),
+            onTap: () => Navigator.of(
+              sheetContext,
+            ).pop((playlist: playlist, create: false)),
+          ),
+        ),
       ),
-      subtitle: Text('${playlist.trackCount}'),
-      onTap: () => Navigator.of(
-        sheetContext,
-      ).pop((playlist: playlist, create: false)),
     );
   }
 
@@ -499,24 +647,56 @@ Future<void> _showAddToPlaylist(
             bottom: 12 + MediaQuery.viewPaddingOf(sheetContext).bottom,
           ),
           children: [
-            ListTile(
-              contentPadding: const EdgeInsets.symmetric(
-                horizontal: 20,
-                vertical: 2,
-              ),
-              leading: Container(
-                width: 46,
-                height: 46,
-                decoration: BoxDecoration(
-                  color: scheme.primaryContainer.withValues(alpha: 0.45),
-                  borderRadius: BorderRadius.circular(10),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+              child: PressableScale(
+                minScale: 0.985,
+                onTap: () => Navigator.of(
+                  sheetContext,
+                ).pop((playlist: null, create: true)),
+                child: Material(
+                  color: scheme.primaryContainer.withValues(alpha: 0.55),
+                  borderRadius: BorderRadius.circular(outer),
+                  clipBehavior: Clip.antiAlias,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 11,
+                    ),
+                    child: Row(
+                      children: [
+                        ExpressiveShapeBadge(
+                          size: 46,
+                          lobes: 4,
+                          depth: 0.14,
+                          spin: false,
+                          backgroundColor: scheme.primary,
+                          child: Icon(
+                            Icons.add_rounded,
+                            color: scheme.onPrimary,
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Text(
+                            l.playlistCreate,
+                            style: Theme.of(sheetContext).textTheme.titleMedium
+                                ?.copyWith(
+                                  fontWeight: FontWeight.w700,
+                                  color: scheme.onPrimaryContainer,
+                                ),
+                          ),
+                        ),
+                        Icon(
+                          Icons.chevron_right_rounded,
+                          size: 18,
+                          color: scheme.onPrimaryContainer,
+                        ),
+                      ],
+                    ),
+                  ),
                 ),
-                child: Icon(Icons.add_rounded, color: scheme.onPrimaryContainer),
               ),
-              title: Text(l.playlistCreate),
-              onTap: () => Navigator.of(
-                sheetContext,
-              ).pop((playlist: null, create: true)),
             ),
             if (device.isNotEmpty) section(l.playlistTargetDevice),
             for (final playlist in device)
@@ -600,48 +780,133 @@ Future<void> _showAddToPlaylist(
   }
 }
 
+class _MenuCardGroup extends StatelessWidget {
+  const _MenuCardGroup({required this.children});
+
+  final List<Widget> children;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final radius = Motion.of(context).prefs.corner.radius.clamp(16.0, 24.0);
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16),
+      child: Material(
+        color: expressiveSheetCardColor(scheme),
+        borderRadius: BorderRadius.circular(radius),
+        clipBehavior: Clip.antiAlias,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            for (var i = 0; i < children.length; i++) ...[
+              if (i > 0)
+                Divider(
+                  height: 1,
+                  indent: 62,
+                  endIndent: 16,
+                  color: scheme.outlineVariant.withValues(alpha: 0.28),
+                ),
+              children[i],
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _MenuLeadingIcon extends StatelessWidget {
+  const _MenuLeadingIcon(
+    this.icon, {
+    this.highlighted = false,
+    this.destructive = false,
+  });
+
+  final IconData icon;
+  final bool highlighted;
+  final bool destructive;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final bg = highlighted
+        ? scheme.primaryContainer
+        : destructive
+        ? scheme.errorContainer.withValues(alpha: 0.65)
+        : scheme.surfaceContainerHigh;
+    final fg = highlighted
+        ? scheme.onPrimaryContainer
+        : destructive
+        ? scheme.onErrorContainer
+        : scheme.onSurfaceVariant;
+    return Container(
+      width: 36,
+      height: 36,
+      decoration: BoxDecoration(
+        color: bg,
+        borderRadius: BorderRadius.circular(11),
+      ),
+      child: Icon(icon, size: 19, color: fg),
+    );
+  }
+}
+
 class _MenuCircle extends StatelessWidget {
   const _MenuCircle({
     required this.icon,
     required this.label,
     required this.onTap,
     this.highlighted = false,
+    this.destructive = false,
   });
 
   final IconData icon;
   final String label;
   final VoidCallback onTap;
   final bool highlighted;
+  final bool destructive;
 
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
+    final bg = highlighted
+        ? (destructive ? scheme.errorContainer : scheme.primaryContainer)
+        : expressiveSheetCardColor(scheme);
+    final fg = highlighted
+        ? (destructive ? scheme.onErrorContainer : scheme.onPrimaryContainer)
+        : scheme.onSurface;
     return PressableScale(
       onTap: onTap,
       minScale: 0.9,
       child: Column(
         children: [
-          Container(
-            width: 58,
-            height: 58,
+          AnimatedContainer(
+            duration: Motion.of(context).micro(180),
+            width: 60,
+            height: 60,
             decoration: BoxDecoration(
-              color: scheme.surfaceContainerHigh,
-              shape: BoxShape.circle,
+              color: bg,
+              borderRadius: BorderRadius.circular(highlighted ? 20 : 30),
+              border: highlighted
+                  ? null
+                  : Border.all(
+                      color: scheme.outlineVariant.withValues(alpha: 0.28),
+                    ),
             ),
-            child: Icon(
-              icon,
-              color: highlighted ? scheme.primary : scheme.onSurface,
-            ),
+            child: Icon(icon, color: fg),
           ),
           const SizedBox(height: 6),
           SizedBox(
-            width: 76,
+            width: 82,
             child: Text(
               label,
               textAlign: TextAlign.center,
               maxLines: 2,
               overflow: TextOverflow.ellipsis,
-              style: Theme.of(context).textTheme.labelSmall,
+              style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                fontWeight: highlighted ? FontWeight.w700 : null,
+                color: highlighted ? fg : scheme.onSurfaceVariant,
+              ),
             ),
           ),
         ],

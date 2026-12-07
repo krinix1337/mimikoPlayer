@@ -87,3 +87,35 @@ class SelectPill extends StatelessWidget {
     );
   }
 }
+
+/// Горизонтальная прокручиваемая лента пилюль [SelectPill] в одну строку
+/// без рваных переносов на несколько рядов.
+class SelectPillStrip extends StatelessWidget {
+  const SelectPillStrip({
+    super.key,
+    required this.pills,
+    this.padding = const EdgeInsets.fromLTRB(16, 4, 16, 10),
+    this.spacing = 8,
+  });
+
+  final List<Widget> pills;
+  final EdgeInsetsGeometry padding;
+  final double spacing;
+
+  @override
+  Widget build(BuildContext context) {
+    if (pills.isEmpty) return const SizedBox.shrink();
+    return SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
+      padding: padding,
+      child: Row(
+        children: [
+          for (var i = 0; i < pills.length; i++) ...[
+            if (i > 0) SizedBox(width: spacing),
+            pills[i],
+          ],
+        ],
+      ),
+    );
+  }
+}

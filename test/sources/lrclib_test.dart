@@ -162,4 +162,23 @@ void main() {
       expect(picked.lines.single.text, 'правильный');
     },
   );
+
+  test('LRC [offset:+/-ms] сдвигает тайминги строк и не уходит в минус', () {
+    final early = LrcLib.parse({
+      'syncedLyrics': '[offset:+500]\n[00:00.20]Вступление\n[00:10.00]Куплет',
+    });
+    expect(early.lines[0].start, Duration.zero);
+    expect(
+      early.lines[1].start,
+      const Duration(seconds: 9, milliseconds: 500),
+    );
+
+    final late = LrcLib.parse({
+      'syncedLyrics': '[offset:-750]\n[00:10.00]Строка',
+    });
+    expect(
+      late.lines.single.start,
+      const Duration(seconds: 10, milliseconds: 750),
+    );
+  });
 }

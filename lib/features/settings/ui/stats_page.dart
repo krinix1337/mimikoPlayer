@@ -7,7 +7,10 @@ import '../../../app_providers.dart';
 import '../../../core/db/daos/stats_dao.dart';
 import '../../../core/platform/mimiko_platform.dart';
 import '../../../l10n/app_localizations.dart';
+import '../../../theme/app_motion.dart';
 import '../../../widgets/connected_button_group.dart';
+import '../../../widgets/expressive_cards.dart';
+import '../../../widgets/expressive_loader.dart';
 import '../../../widgets/sliver_bottom_inset.dart';
 import '../../../widgets/track_cover.dart';
 import 'settings_widgets.dart';
@@ -110,23 +113,15 @@ class _StatsPageState extends ConsumerState<StatsPage> {
 
   Future<void> _clear() async {
     final l = AppLocalizations.of(context);
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        content: Text(l.statsClearConfirm),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(context).pop(false),
-            child: Text(MaterialLocalizations.of(context).cancelButtonLabel),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.of(context).pop(true),
-            child: Text(l.statsClear),
-          ),
-        ],
-      ),
+    final ok = await showExpressiveConfirmDialog(
+      context,
+      icon: Icons.delete_outline_rounded,
+      title: l.statsClear,
+      message: l.statsClearConfirm,
+      cancelLabel: l.commonCancel,
+      confirmLabel: l.statsClear,
     );
-    if (ok != true || !mounted) return;
+    if (!ok || !mounted) return;
     final messenger = ScaffoldMessenger.of(context);
     await ref.read(appServicesProvider).db.statsDao.clear();
     if (!mounted) return;
@@ -142,18 +137,25 @@ class _StatsPageState extends ConsumerState<StatsPage> {
     final prefs = ref.watch(prefsProvider);
 
     return Scaffold(
-      body: CustomScrollView(
-        slivers: [
-          SliverAppBar(
-            pinned: true,
-            backgroundColor: scheme.surface,
-            leading: IconButton(
-              tooltip: l.playerBack,
-              icon: const Icon(Icons.arrow_back_rounded),
-              onPressed: () => Navigator.of(context).maybePop(),
+      body: SafeArea(
+        bottom: false,
+        child: CustomScrollView(
+          slivers: [
+            SliverAppBar(
+              primary: false,
+              floating: true,
+              leadingWidth: 64,
+              backgroundColor: scheme.surface,
+              surfaceTintColor: Colors.transparent,
+              leading: const Padding(
+                padding: EdgeInsets.only(left: 12),
+                child: Center(child: ExpressiveBackButton()),
+              ),
+              title: Text(l.statsTitle),
+              titleTextStyle: theme.textTheme.headlineSmall?.copyWith(
+                fontWeight: FontWeight.w700,
+              ),
             ),
-            title: Text(l.statsTitle),
-          ),
           SliverToBoxAdapter(
             child: SettingsSection(
               title: '',
@@ -190,9 +192,47 @@ class _StatsPageState extends ConsumerState<StatsPage> {
             child: FutureBuilder<_StatsData>(
               future: _data,
               builder: (context, snapshot) {
+                if (snapshot.hasError) {
+                  return Padding(
+                    padding: const EdgeInsets.all(28),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        ExpressiveShapeBadge(
+                          size: 68,
+                          lobes: 9,
+                          depth: 0.08,
+                          backgroundColor: scheme.surfaceContainerHigh,
+                          child: Icon(
+                            Icons.error_outline_rounded,
+                            size: 30,
+                            color: scheme.primary,
+                          ),
+                        ),
+                        const SizedBox(height: 12),
+                        Text(
+                          l.dbError('${snapshot.error}'),
+                          textAlign: TextAlign.center,
+                          style: theme.textTheme.bodyMedium?.copyWith(
+                            color: scheme.onSurfaceVariant,
+                          ),
+                        ),
+                        const SizedBox(height: 12),
+                        FilledButton.tonalIcon(
+                          onPressed: _reload,
+                          icon: const Icon(Icons.refresh_rounded, size: 18),
+                          label: Text(l.commonRetry),
+                        ),
+                      ],
+                    ),
+                  );
+                }
                 final data = snapshot.data;
                 if (data == null) {
-                  return const SizedBox(height: 240);
+                  return const SizedBox(
+                    height: 240,
+                    child: Center(child: ExpressiveLoader()),
+                  );
                 }
                 return _StatsBody(data: data);
               },
@@ -233,6 +273,7 @@ class _StatsPageState extends ConsumerState<StatsPage> {
           const SliverBottomInset(),
         ],
       ),
+      ),
     );
   }
 }
@@ -253,13 +294,15 @@ class _StatsBody extends StatelessWidget {
     final l = AppLocalizations.of(context);
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
+    final cardRadius = Motion.of(context).prefs.corner.radius.clamp(14.0, 22.0);
+    final cardBg = expressiveCardColor(scheme);
 
     Widget metric(String label, String value) => Expanded(
       child: Container(
         padding: const EdgeInsets.all(14),
         decoration: BoxDecoration(
-          color: scheme.surfaceContainerHigh,
-          borderRadius: BorderRadius.circular(20),
+          color: cardBg,
+          borderRadius: BorderRadius.circular(cardRadius),
         ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -304,8 +347,8 @@ class _StatsBody extends StatelessWidget {
           child: Container(
             padding: const EdgeInsets.fromLTRB(14, 12, 14, 14),
             decoration: BoxDecoration(
-              color: scheme.surfaceContainerHigh,
-              borderRadius: BorderRadius.circular(20),
+              color: cardBg,
+              borderRadius: BorderRadius.circular(cardRadius),
             ),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -372,6 +415,7 @@ class _DailyBars extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
+    final motionEnabled = Motion.of(context).enabled;
     final peak = values.fold<int>(1, (a, b) => b > a ? b : a);
     return Row(
       crossAxisAlignment: CrossAxisAlignment.end,
@@ -381,7 +425,9 @@ class _DailyBars extends StatelessWidget {
           Expanded(
             child: TweenAnimationBuilder<double>(
               tween: Tween(begin: 0, end: values[i] / peak),
-              duration: Duration(milliseconds: 500 + i * 12),
+              duration: motionEnabled
+                  ? Duration(milliseconds: 500 + i * 12)
+                  : Duration.zero,
               curve: Curves.easeOutBack,
               builder: (context, t, _) => FractionallySizedBox(
                 heightFactor: (0.04 + 0.96 * t).clamp(0.04, 1.0),
@@ -423,11 +469,13 @@ class _TopRow extends StatelessWidget {
         mainAxisSize: MainAxisSize.min,
         children: [
           SizedBox(
-            width: 18,
+            width: 22,
             child: Text(
               '$rank',
               style: theme.textTheme.labelLarge?.copyWith(
-                color: scheme.onSurfaceVariant,
+                color: rank == 1 ? scheme.primary : scheme.onSurfaceVariant,
+                fontWeight: rank == 1 ? FontWeight.w700 : null,
+                fontFeatures: const [FontFeature.tabularFigures()],
               ),
             ),
           ),

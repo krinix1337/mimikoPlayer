@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
@@ -50,7 +51,10 @@ class TrackCover extends StatelessWidget {
   /// Яндекс отдаёт обложку любого размера: 400×400 в плеере на 340 dp — это
   /// почти трёхкратное растяжение и мыло. Просим размер под то, как обложка
   /// реально рисуется (с учётом плотности экрана).
-  String _sizedUrl(BuildContext context, String value) {
+  String _sizedUrl(BuildContext context, String value) =>
+      sizedUrlFor(context, value, size);
+
+  static String sizedUrlFor(BuildContext context, String value, double size) {
     if (!value.startsWith('http') ||
         !value.contains('avatars.yandex.net') ||
         !RegExp(r'\d+x\d+$').hasMatch(value)) {
@@ -67,6 +71,33 @@ class TrackCover extends StatelessWidget {
         ? '700x700'
         : '1000x1000';
     return value.replaceFirst(RegExp(r'\d+x\d+$'), target);
+  }
+
+  static int? cacheWidthFor(double size) =>
+      size.isFinite ? (size * 3).round().clamp(48, 1024) : null;
+
+  /// Прогревает сетевую обложку в ImageCache по точному ключу `TrackCover`,
+  /// чтобы быстрый свайп в плеере сразу показывал готовую картинку.
+  static Future<void> prefetch(
+    BuildContext context, {
+    required String? url,
+    required double size,
+  }) async {
+    if (url == null ||
+        (!url.startsWith('http://') && !url.startsWith('https://'))) {
+      return;
+    }
+    final sized = sizedUrlFor(context, url, size);
+    final provider = ResizeImage.resizeIfNeeded(
+      cacheWidthFor(size),
+      null,
+      CachedNetworkImageProvider(sized),
+    );
+    try {
+      await precacheImage(provider, context);
+    } on Object {
+      // Предзагрузка обложки — подсказка, ошибка не критична.
+    }
   }
 
   static double _defaultRadius(BuildContext context, double size) {
@@ -124,8 +155,7 @@ class TrackCover extends StatelessWidget {
   /// У карточек плейлистов размер приходит `double.infinity`: размеры для
   /// декодера и заглушки в этом случае брать неоткуда. Без этой проверки
   /// картинка не декодировалась, и плитки оставались серыми квадратами.
-  int? get _cacheWidth =>
-      size.isFinite ? (size * 3).round().clamp(48, 1024) : null;
+  int? get _cacheWidth => cacheWidthFor(size);
 }
 
 Uint8List? _decodeDataUri(String value) {
@@ -200,7 +230,7 @@ class _BlurredCoverState extends State<BlurredCover> {
 
   /// Сторона уменьшенной копии. Уменьшение само по себе размывает, а
   /// растягивание уже размытой картинки не даёт видимых артефактов.
-  static const int _side = 96;
+  static const int _side = 72;
 
   ui.Image? _blurred;
   String? _key;
@@ -350,7 +380,7 @@ class _BlurredCoverState extends State<BlurredCover> {
           child: RawImage(
             image: blurred,
             fit: BoxFit.cover,
-            filterQuality: FilterQuality.medium,
+            filterQuality: FilterQuality.low,
             // Прозрачность самой картинки, без слоя Opacity на весь экран.
             opacity: AlwaysStoppedAnimation(widget.opacity),
           ),
@@ -358,10 +388,20 @@ class _BlurredCoverState extends State<BlurredCover> {
       );
     }
 
+    // Без Opacity-виджета: вместо полноэкранного saveLayer накладываем
+    // тональную вуаль поверхности с обратным альфа-каналом.
     return RepaintBoundary(
-      child: Opacity(
-        opacity: widget.opacity,
-        child: _image(value, scheme, cacheWidth: 512),
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          _image(value, scheme, cacheWidth: 512),
+          if (widget.opacity < 1)
+            ColoredBox(
+              color: scheme.surface.withValues(
+                alpha: (1 - widget.opacity).clamp(0.0, 1.0),
+              ),
+            ),
+        ],
       ),
     );
   }
@@ -443,15 +483,24 @@ class ColorBlobs extends StatefulWidget {
 
 class _ColorBlobsState extends State<ColorBlobs>
     with SingleTickerProviderStateMixin {
-  late final AnimationController _controller = AnimationController(
-    vsync: this,
-    duration: const Duration(seconds: 26),
+  late final AnimationController _controller =
+      AnimationController(vsync: this, duration: _loopDuration)
+        ..addStatusListener((status) {
+          if (status == AnimationStatus.completed && widget.speed > 0) {
+            _controller.forward(from: 0);
+          }
+        });
+
+  Duration get _loopDuration => Duration(
+    milliseconds: widget.speed > 0
+        ? (26000 / widget.speed).round().clamp(2000, 600000)
+        : 26000,
   );
 
   @override
   void initState() {
     super.initState();
-    if (widget.speed > 0) _controller.repeat();
+    if (widget.speed > 0) _controller.forward();
   }
 
   @override
@@ -468,13 +517,24 @@ class _ColorBlobsState extends State<ColorBlobs>
 
   /// Плеер открывается прозрачным листом поверх главной: экран под ним
   /// продолжает рисоваться, и пятна крутились бы впустую. Пока сверху
-  /// другой маршрут — стоим.
+  /// другой маршрут — стоим; при возврате продолжаем с прежней фазы
+  /// (`forward()` вместо `repeat()`), чтобы пятна не телепортировались.
   void _syncAnimation() {
     final covered = !(ModalRoute.isCurrentOf(context) ?? true);
     if (widget.speed == 0 || covered) {
       _controller.stop();
-    } else if (!_controller.isAnimating) {
-      _controller.repeat();
+      return;
+    }
+    final nextDuration = _loopDuration;
+    if (_controller.duration != nextDuration) {
+      _controller.duration = nextDuration;
+    }
+    if (!_controller.isAnimating) {
+      if (_controller.status == AnimationStatus.completed) {
+        _controller.forward(from: 0);
+      } else {
+        _controller.forward();
+      }
     }
   }
 
@@ -493,7 +553,9 @@ class _ColorBlobsState extends State<ColorBlobs>
         return AnimatedBuilder(
           animation: _controller,
           builder: (context, _) {
-            final t = _controller.value * 6.2831853 * widget.speed;
+            // Строго периодическая 2π-фаза с целыми гармониками и
+            // настоящим math.sin/math.cos: без скачка при переходе через 1.0.
+            final t = _controller.value * math.pi * 2;
             return Stack(
               children: [
                 for (var i = 0; i < widget.colors.length; i++)
@@ -502,8 +564,8 @@ class _ColorBlobsState extends State<ColorBlobs>
                     size: size,
                     index: i,
                     strength: widget.strength,
-                    dx: 60 * _sin(t + i * 2.1),
-                    dy: 70 * _cos((t + i * 2.1) * 0.8),
+                    dx: 60 * math.sin(t + i * 2.1),
+                    dy: 50 * math.cos(t + i * 1.4) + 20 * math.cos(2 * t + i * 0.9),
                   ),
               ],
             );
@@ -512,14 +574,6 @@ class _ColorBlobsState extends State<ColorBlobs>
       },
     );
   }
-
-  static double _sin(double x) {
-    var v = x % 6.2831853;
-    if (v > 3.14159265) v -= 6.2831853;
-    return 0.63661977 * v + 0.36761248 * v * (v < 0 ? -v : v);
-  }
-
-  static double _cos(double x) => _sin(x + 1.5707963);
 }
 
 class _Blob extends StatelessWidget {

@@ -57,6 +57,36 @@ class StreamsDao implements ResolutionStore {
     return row.filePath;
   }
 
+  /// Локальные id уже полностью скачанных треков.
+  Future<Set<String>> downloadedTrackIds({List<String>? among}) async {
+    if (among == null) {
+      final query = _db.selectOnly(_db.downloadedFiles)
+        ..addColumns([_db.downloadedFiles.localTrackId])
+        ..where(_db.downloadedFiles.state.equals('complete'));
+      final rows = await query.get();
+      return {
+        for (final row in rows) ?row.read(_db.downloadedFiles.localTrackId),
+      };
+    }
+    if (among.isEmpty) return const {};
+    final out = <String>{};
+    for (var i = 0; i < among.length; i += 500) {
+      final chunk = among.sublist(i, (i + 500).clamp(0, among.length));
+      final query = _db.selectOnly(_db.downloadedFiles)
+        ..addColumns([_db.downloadedFiles.localTrackId])
+        ..where(
+          _db.downloadedFiles.state.equals('complete') &
+              _db.downloadedFiles.localTrackId.isIn(chunk),
+        );
+      final rows = await query.get();
+      for (final row in rows) {
+        final id = row.read(_db.downloadedFiles.localTrackId);
+        if (id != null) out.add(id);
+      }
+    }
+    return out;
+  }
+
   Future<void> markDownloading({
     required String localTrackId,
     required SourceId source,

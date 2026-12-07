@@ -52,6 +52,13 @@ class MusixmatchLyrics {
           AppLogger.instance.warn('Musixmatch: токен не выдан');
           return _empty;
         }
+        final cleanTrack = title
+            .replaceAll(RegExp(r'\s*[\(\[](?:feat\.?|ft\.?|explicit|remaster(?:ed)?|live)[^\)\]]*[\)\]]', caseSensitive: false), ' ')
+            .replaceAll(RegExp(r'\s+(?:feat\.?|ft\.?)\s+.*$', caseSensitive: false), '')
+            .trim();
+        final cleanArtist = artist
+            .replaceAll(RegExp(r'\s+(?:feat\.?|ft\.?)\s+.*$', caseSensitive: false), '')
+            .trim();
         final response = await _dio.get<String>(
           '/macro.subtitles.get',
           queryParameters: {
@@ -60,8 +67,8 @@ class MusixmatchLyrics {
             'subtitle_format': 'mxm',
             'app_id': _appId,
             'usertoken': token,
-            'q_artist': artist,
-            'q_track': title,
+            'q_artist': cleanArtist.isEmpty ? artist : cleanArtist,
+            'q_track': cleanTrack.isEmpty ? title : cleanTrack,
             if (album != null && album.isNotEmpty) 'q_album': album,
             'q_duration': duration.inSeconds,
             'f_subtitle_length': duration.inSeconds,
@@ -80,6 +87,16 @@ class MusixmatchLyrics {
           _token = null;
           if (attempt == 0) continue;
           _blockedUntil = DateTime.now().add(const Duration(minutes: 10));
+          return _empty;
+        }
+        final matchedLen = _trackLengthSeconds(data);
+        if (duration.inSeconds > 0 &&
+            matchedLen != null &&
+            matchedLen > 0 &&
+            (matchedLen - duration.inSeconds).abs() > 6) {
+          AppLogger.instance.info(
+            'Musixmatch: пропуск несовпадающей длительности ($matchedLen vs ${duration.inSeconds}s)',
+          );
           return _empty;
         }
         final parsed = parseMacro(data);
@@ -134,6 +151,17 @@ class MusixmatchLyrics {
     final header = ((data as Map?)?['message'] as Map?)?['header'];
     final code = (header as Map?)?['status_code'];
     return code is int ? code : null;
+  }
+
+  static int? _trackLengthSeconds(Object? data) {
+    final calls =
+        (((data as Map?)?['message'] as Map?)?['body'] as Map?)?['macro_calls'];
+    if (calls is! Map) return null;
+    final matcher =
+        ((calls['matcher.track.get'] as Map?)?['message'] as Map?)?['body'];
+    final track = matcher is Map ? matcher['track'] : null;
+    final len = track is Map ? track['track_length'] : null;
+    return len is num ? len.round() : int.tryParse('$len');
   }
 
   /// Разбор ответа macro.subtitles.get: subtitle_body — JSON-строка со

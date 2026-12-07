@@ -158,6 +158,7 @@ final class PlaylistSnapshot {
     this.description,
     this.total,
     this.partial = false,
+    this.kind,
   });
 
   final String remotePlaylistId;
@@ -169,9 +170,13 @@ final class PlaylistSnapshot {
 
   /// Список пришёл не целиком (курсорная пагинация).
   final bool partial;
+
+  /// Классификация плейлиста при импорте (`user`, `liked`, `system`, `local`).
+  final String? kind;
 }
 
 enum PlaybackEventType {
+  radioStarted('radioStarted'),
   trackStarted('trackStarted'),
   trackFinished('trackFinished'),
   skip('skip'),
@@ -181,4 +186,25 @@ enum PlaybackEventType {
   const PlaybackEventType(this.wire);
 
   final String wire;
+}
+
+/// Краткая карточка альбома для списков (новинки, поиск, дискография, лайки).
+final class AlbumBrief {
+  const AlbumBrief({
+    required this.remoteId,
+    required this.title,
+    this.coverUrl,
+    this.year,
+    this.trackCount,
+    this.artists = const [],
+    this.artistIds = const [],
+  });
+
+  final String remoteId;
+  final String title;
+  final String? coverUrl;
+  final int? year;
+  final int? trackCount;
+  final List<String> artists;
+  final List<String> artistIds;
 }

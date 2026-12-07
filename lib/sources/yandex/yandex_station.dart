@@ -1,3 +1,4 @@
+import '../../core/logging/app_logger.dart';
 import '../../core/sources/source_dto.dart';
 import 'yandex_api.dart';
 import 'yandex_dto.dart';
@@ -9,6 +10,31 @@ class YandexStation {
   static const defaultStation = 'user:onyourwave';
 
   final YandexApi _api;
+  final Map<String, String> _sessionIds = {};
+  final Map<String, String> _batchIds = {};
+  final Map<String, ({String sessionId, String? batchId})> _trackSessions = {};
+
+  void _rememberBatch(
+    String station,
+    String? batchId,
+    List<SourceTrack> tracks, {
+    String? sessionId,
+  }) {
+    if (batchId != null && batchId.isNotEmpty) {
+      _batchIds[station] = batchId;
+    }
+    if (sessionId == null || sessionId.isEmpty) return;
+    _sessionIds[station] = sessionId;
+    for (final track in tracks) {
+      _trackSessions['$station:${track.ref.remoteId}'] = (
+        sessionId: sessionId,
+        batchId: batchId,
+      );
+    }
+    while (_trackSessions.length > 600) {
+      _trackSessions.remove(_trackSessions.keys.first);
+    }
+  }
 
   /// Станции волн: `genre:pop`, `user:onyourwave` и т.д.
   Future<List<WaveStation>> stations({int limit = 40}) async {
@@ -26,17 +52,27 @@ class YandexStation {
       if (type.isEmpty || tag.isEmpty) continue;
 
       final name = station['name']?.toString();
+      final rawIcon = (station['icon'] as Map?)?['imageUrl']?.toString();
       found.add(
         WaveStation(
           id: '$type:$tag',
           title: (name == null || name.isEmpty) ? tag : name,
-          iconUrl: (station['icon'] as Map?)?['imageUrl']?.toString(),
+          iconUrl: normalizeStationIconUrl(rawIcon),
         ),
       );
       if (found.length >= limit) break;
     }
     return found;
   }
+
+  WaveSettings? _cachedSettings;
+
+  /// Последние известные настройки «Моей волны» (обновляются из `/info`,
+  /// оптимистичного сброса и `saveSettings`), чтобы `startWave` и волна читали
+  /// `diversity` синхронно без лишнего сетевого запроса.
+  WaveSettings? get cachedSettings => _cachedSettings;
+
+  void setCachedSettings(WaveSettings? value) => _cachedSettings = value;
 
   /// Текущие настройки станции. Старый `/settings` отдаёт mood/energy,
   /// которыми новый клиент уже не пользуется — читаем `settings2` из info.
@@ -45,7 +81,11 @@ class YandexStation {
     if (!result.isOk) return null;
     final stations = result.asList;
     if (stations.isEmpty) return null;
-    return parseSettings2(stations.first['settings2']);
+    final parsed = parseSettings2(stations.first['settings2']);
+    if (station == defaultStation && parsed != null) {
+      _cachedSettings = parsed;
+    }
+    return parsed;
   }
 
   static WaveSettings? parseSettings2(Object? raw) {
@@ -67,11 +107,77 @@ class YandexStation {
   /// Меняет настройки «Моей волны». У жанровых станций эндпоинт отвечает
   /// «ok», но значения не сохраняет, поэтому UI показывает их только для
   /// личной волны.
-  Future<bool> saveSettings(String station, WaveSettings settings) async =>
-      (await _api.post(
-        '/rotor/station/$station/settings3',
-        body: settingsBody(settings),
-      )).isOk;
+  Future<bool> saveSettings(String station, WaveSettings settings) async {
+    if (station == defaultStation) _cachedSettings = settings;
+    return (await _api.post(
+      '/rotor/station/$station/settings3',
+      body: settingsBody(settings),
+    )).isOk;
+  }
+
+  static List<SourceTrack> _parseSequence(Object? sequence) {
+    if (sequence is! List) return const [];
+    return [
+      for (final item in sequence)
+        if (item is Map && item['track'] is Map)
+          YandexDto.track(Map<String, dynamic>.from(item['track'] as Map)),
+    ];
+  }
+
+  static List<String> _tailIds(List<String> ids, [int limit = 5]) =>
+      ids.length <= limit ? List<String>.of(ids) : ids.sublist(ids.length - limit);
+
+  Future<List<SourceTrack>?> _startSession(String station) async {
+    final result = await _api.post(
+      '/rotor/session/new',
+      body: {
+        'seeds': [station],
+        'includeTracksInResponse': true,
+      },
+    );
+    if (!result.isOk) return null;
+    final map = result.asMap;
+    final sessionId = map?['radioSessionId']?.toString();
+    final tracks = _parseSequence(map?['sequence']);
+    if (sessionId == null || sessionId.isEmpty || tracks.isEmpty) {
+      return null;
+    }
+    final batchId = map?['batchId']?.toString();
+    _rememberBatch(station, batchId, tracks, sessionId: sessionId);
+    AppLogger.instance.info(
+      'rotor session new: station=$station session=$sessionId '
+      'tracks=${tracks.length} batchId=$batchId',
+    );
+    return tracks;
+  }
+
+  Future<List<SourceTrack>?> _sessionTracks(
+    String station,
+    String sessionId,
+    List<String> queue,
+  ) async {
+    final result = await _api.post(
+      '/rotor/session/$sessionId/tracks',
+      body: {'queue': _tailIds(queue)},
+    );
+    if (!result.isOk) {
+      final status = result.failure?.httpStatus;
+      if (status == 404 || status == 410) {
+        _sessionIds.remove(station);
+      }
+      return null;
+    }
+    final map = result.asMap;
+    final tracks = _parseSequence(map?['sequence']);
+    if (tracks.isEmpty) return const [];
+    final batchId = map?['batchId']?.toString();
+    _rememberBatch(station, batchId, tracks, sessionId: sessionId);
+    AppLogger.instance.info(
+      'rotor session tracks: station=$station session=$sessionId '
+      'queue=${queue.length} tracks=${tracks.length} batchId=$batchId',
+    );
+    return tracks;
+  }
 
   /// [queue] — id последнего трека в очереди: ротор отдаёт продолжение
   /// после него, а не стартовую пачку заново.
@@ -84,27 +190,82 @@ class YandexStation {
     });
     if (!result.isOk) return const [];
 
-    final sequence = result.asMap?['sequence'];
-    if (sequence is! List) return const [];
-
-    return [
-      for (final item in sequence)
-        if (item is Map && item['track'] is Map)
-          YandexDto.track(Map<String, dynamic>.from(item['track'] as Map)),
-    ];
+    final batchId = result.asMap?['batchId']?.toString();
+    final tracks = _parseSequence(result.asMap?['sequence']);
+    _rememberBatch(station, batchId, tracks);
+    if (tracks.isEmpty && result.asMap?['sequence'] is! List) return const [];
+    AppLogger.instance.info(
+      'rotor wave: station=$station queue=${queue ?? "1"} '
+      'tracks=${tracks.length} batchId=$batchId',
+    );
+    return tracks;
   }
 
-  /// Ротор отдаёт по пять треков за запрос. Чтобы очередь не выглядела как
-  /// «пять песен и всё», забираем пачки последовательно, двигая `queue`
-  /// по последнему полученному треку, чтобы не получать одни и те же треки.
+  /// Забирает несколько пачек волны. Для живых станций использует сессионный
+  /// API (`/rotor/session/new` + `/tracks`), который не зацикливается на
+  /// повторных треках при сдвиге `queue`; если сервер или тест отвечает только
+  /// по старому `/rotor/station/.../tracks`, падает в него без потери выдачи.
   Future<List<SourceTrack>> waveMany({
     String station = defaultStation,
     int batches = 5,
     int target = 24,
     String? queue,
+    bool freshSession = false,
+    List<String> queueSeed = const [],
   }) async {
     final seen = <String>{};
     final tracks = <SourceTrack>[];
+
+    if (freshSession) _sessionIds.remove(station);
+
+    final trySession =
+        !station.startsWith('playlist:') &&
+        (freshSession || _sessionIds[station] != null || queue == null);
+
+    if (trySession) {
+      final history = <String>[
+        ...queueSeed,
+        if (queue != null && queue.isNotEmpty) queue,
+      ];
+      var sessionId = _sessionIds[station];
+      var remainingBatches = batches;
+      if (sessionId == null) {
+        final first = await _startSession(station);
+        sessionId = _sessionIds[station];
+        if (first != null && first.isNotEmpty && sessionId != null) {
+          remainingBatches--;
+          for (final track in first) {
+            history.add(track.ref.remoteId);
+            if (seen.add(track.ref.remoteId)) {
+              tracks.add(track);
+              if (tracks.length >= target) return tracks;
+            }
+          }
+        }
+      }
+      for (var i = 0; i < remainingBatches && tracks.length < target; i++) {
+        final activeId = sessionId;
+        if (activeId == null) break;
+        var batch = await _sessionTracks(station, activeId, history);
+        if (batch == null && tracks.isEmpty) {
+          // Истёкшая сессия на сервере: открываем новую и повторяем один раз.
+          batch = await _startSession(station);
+          sessionId = _sessionIds[station];
+        }
+        if (batch == null || batch.isEmpty || sessionId == null) break;
+        var added = 0;
+        for (final track in batch) {
+          history.add(track.ref.remoteId);
+          if (!seen.add(track.ref.remoteId)) continue;
+          tracks.add(track);
+          added++;
+          if (tracks.length >= target) return tracks;
+        }
+        if (added == 0) break;
+      }
+      if (tracks.isNotEmpty) return tracks;
+    }
+
     var cursor = queue;
     for (var i = 0; i < batches && tracks.length < target; i++) {
       final batch = await wave(station: station, queue: cursor);
@@ -122,23 +283,97 @@ class YandexStation {
     return tracks;
   }
 
-  /// Типы и тело совпадают с официальным клиентом: без этих отчётов волна
-  /// перестаёт подстраиваться под пользователя.
+  /// Сообщает ротору о запуске волны, чтобы сервер открыл свежую сессию.
+  Future<YandexResponse> radioStarted({String station = defaultStation}) =>
+      feedback(
+        trackId: '',
+        type: PlaybackEventType.radioStarted,
+        played: Duration.zero,
+        station: station,
+      );
+
+  /// Типы и тело совпадают с официальным клиентом: без точного `batchId` /
+  /// `radioSessionId` волна перестаёт подстраиваться под лайки и пропуски.
   Future<YandexResponse> feedback({
     required String trackId,
     required PlaybackEventType type,
     required Duration played,
     String station = defaultStation,
-  }) => _api.post(
-    '/rotor/station/$station/feedback',
-    body: {
-      'type': type.wire,
-      'entity': 'track',
-      'trackId': trackId,
-      'totalPlayedSeconds': played.inSeconds,
-      'timestamp': DateTime.now().toUtc().toIso8601String(),
-    },
-  );
+  }) async {
+    final meta = type == PlaybackEventType.radioStarted
+        ? null
+        : _trackSessions['$station:$trackId'];
+    final sessionId = meta?.sessionId ?? _sessionIds[station];
+    final batchId = meta?.batchId ?? _batchIds[station];
+    final timestamp = DateTime.now().toUtc().toIso8601String();
+
+    if (sessionId != null && !station.startsWith('playlist:')) {
+      final event = type == PlaybackEventType.radioStarted
+          ? <String, Object?>{
+              'type': type.wire,
+              'from': 'mobile-home-rup_onyourwave-default',
+              'timestamp': timestamp,
+            }
+          : <String, Object?>{
+              'type': type.wire,
+              'trackId': trackId,
+              'totalPlayedSeconds': played.inSeconds,
+              'timestamp': timestamp,
+            };
+      final sessionResult = await _api.post(
+        '/rotor/session/$sessionId/feedback',
+        body: <String, Object?>{
+          if (batchId != null && batchId.isNotEmpty) 'batchId': batchId,
+          'event': event,
+        },
+      );
+      final status = sessionResult.failure?.httpStatus;
+      if (sessionResult.isOk || (status != 404 && status != 410)) {
+        return sessionResult;
+      }
+      _sessionIds.remove(station);
+    }
+
+    final body = type == PlaybackEventType.radioStarted
+        ? <String, Object?>{
+            'type': type.wire,
+            'from': 'mobile-home-rup_onyourwave-default',
+            'timestamp': timestamp,
+          }
+        : <String, Object?>{
+            'type': type.wire,
+            'entity': 'track',
+            'trackId': trackId,
+            'totalPlayedSeconds': played.inSeconds,
+            'timestamp': timestamp,
+          };
+    return _api.post(
+      '/rotor/station/$station/feedback',
+      query: batchId == null ? null : {'batch-id': batchId},
+      body: body,
+    );
+  }
+}
+
+/// Приводит ссылку иконки станции Яндекса к пригодному виду или отбрасывает SVG,
+/// которые растровый декодер не рисует (тогда плитка покажет векторную иконку).
+String? normalizeStationIconUrl(String? raw) {
+  if (raw == null) return null;
+  var value = raw.trim();
+  if (value.isEmpty) return null;
+  if (value.startsWith('//')) {
+    value = 'https:$value';
+  } else if (!value.startsWith('http://') && !value.startsWith('https://')) {
+    value = 'https://$value';
+  }
+  final cleanPath = Uri.tryParse(value)?.path.toLowerCase() ?? value.toLowerCase();
+  if (cleanPath.endsWith('.svg')) return null;
+  if (value.endsWith('/%%')) {
+    value = '${value.substring(0, value.length - 2)}200x200';
+  } else if (value.contains('%%')) {
+    value = value.replaceAll('%%', '200x200');
+  }
+  return value;
 }
 
 final class WaveStation {

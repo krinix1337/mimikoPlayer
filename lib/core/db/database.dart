@@ -30,6 +30,7 @@ part 'database.g.dart';
     Playlists,
     PlaylistTracks,
     Likes,
+    LikedAlbums,
     History,
     QueueSnapshots,
     StreamResolutions,
@@ -101,6 +102,10 @@ class AppDatabase extends _$AppDatabase {
       description: 'флаг «в статистике» у истории',
       up: (m) => m.addColumn(history, history.inStats),
     ),
+    6: MigrationStep(
+      description: 'понравившиеся альбомы',
+      up: (m) => m.createTable(likedAlbums),
+    ),
   };
 
   @override
@@ -133,6 +138,7 @@ class AppDatabase extends _$AppDatabase {
     'playlists': await _count(playlists, 'playlists'),
     'playlist_tracks': await _count(playlistTracks, 'playlist_tracks'),
     'likes': await _count(likes, 'likes'),
+    'liked_albums': await _count(likedAlbums, 'liked_albums'),
     'history': await _count(history, 'history'),
     'stream_resolutions': await _count(streamResolutions, 'stream_resolutions'),
     'track_failures': await _count(trackFailures, 'track_failures'),

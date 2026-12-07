@@ -116,7 +116,10 @@ class _Segment<T> extends StatelessWidget {
         constraints: const BoxConstraints(
           minHeight: ConnectedButtonGroup.height,
         ),
-        decoration: BoxDecoration(color: background, borderRadius: radius),
+        decoration: BoxDecoration(
+          color: background,
+          borderRadius: radius,
+        ),
         clipBehavior: Clip.antiAlias,
         child: Material(
           type: MaterialType.transparency,

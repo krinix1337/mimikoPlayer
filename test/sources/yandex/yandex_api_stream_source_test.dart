@@ -13,6 +13,7 @@ import 'package:phoneyandex/core/sources/stream_target.dart';
 import 'package:phoneyandex/sources/yandex/yandex_api.dart';
 import 'package:phoneyandex/sources/yandex/yandex_auth.dart';
 import 'package:phoneyandex/sources/yandex/yandex_source.dart';
+import 'package:phoneyandex/sources/yandex/yandex_station.dart';
 import 'package:phoneyandex/sources/yandex/yandex_stream.dart';
 
 class _Adapter implements HttpClientAdapter {
@@ -214,6 +215,9 @@ void main() {
 
       final trackBatches = <List<String>>[];
       String? recordedFeedbackPath;
+      Map<String, dynamic>? recordedFeedbackQuery;
+      Object? recordedFeedbackBody;
+      var feedbackCalls = 0;
       final waveQueues = <String?>[];
       apiAdapter.handler = (opts) {
         if (opts.path.contains('/account/status')) {
@@ -273,7 +277,10 @@ void main() {
           return _json({'error': 'fail'}, status: 500);
         }
         if (opts.path.endsWith('/feedback')) {
+          feedbackCalls++;
           recordedFeedbackPath = opts.path;
+          recordedFeedbackQuery = Map<String, dynamic>.from(opts.queryParameters);
+          recordedFeedbackBody = opts.data;
           return _json({'result': 'ok'});
         }
         if (opts.path.contains('/rotor/station/') &&
@@ -283,6 +290,7 @@ void main() {
           final n = waveQueues.length;
           return _json({
             'result': {
+              'batchId': 'batch_$n',
               'sequence': [
                 {
                   'track': {'id': '${n}0', 'title': 'W$n'},
@@ -326,12 +334,32 @@ void main() {
       await source.likedTracks();
       expect(source.lastLikesExpected, 0);
 
-      // waveMany сдвигает queue-курсор по батчам.
-      final wave = await source.station.waveMany(batches: 3, target: 5, queue: 'init');
+      // waveMany сдвигает queue-курсор по батчам и сохраняет batchId.
+      final wave = await source.station.waveMany(
+        station: 'genre:rock',
+        batches: 3,
+        target: 5,
+        queue: 'init',
+      );
       expect(wave.map((t) => t.ref.remoteId), ['10', '20', '30']);
       expect(waveQueues, ['init', '10', '20']);
 
-      // reportPlaybackEvent передаёт station в URL ротора.
+      // Вне волны feedback не уходит в `user:onyourwave`.
+      await source.reportPlaybackEvent(
+        t10,
+        PlaybackEventType.trackFinished,
+        const Duration(minutes: 3),
+        station: null,
+      );
+      expect(feedbackCalls, 0);
+
+      // reportRadioStarted шлёт radioStarted с накопленным batch-id.
+      await source.reportRadioStarted('genre:rock');
+      expect(recordedFeedbackPath, '/rotor/station/genre:rock/feedback');
+      expect(recordedFeedbackQuery?['batch-id'], 'batch_3');
+      expect((recordedFeedbackBody as Map?)?['type'], 'radioStarted');
+
+      // reportPlaybackEvent передаёт station и batch-id в URL ротора.
       await source.reportPlaybackEvent(
         t10,
         PlaybackEventType.trackFinished,
@@ -339,6 +367,128 @@ void main() {
         station: 'genre:rock',
       );
       expect(recordedFeedbackPath, '/rotor/station/genre:rock/feedback');
+      expect(recordedFeedbackQuery?['batch-id'], 'batch_3');
+      expect((recordedFeedbackBody as Map?)?['type'], 'trackFinished');
+
+      await source.dispose();
+      await auth.dispose();
+    },
+  );
+
+  test(
+    'rotor session/new и session/tracks сохраняют batchId каждого трека и откатываются при 410',
+    () async {
+      final db = AppDatabase.forTesting(NativeDatabase.memory());
+      addTearDown(db.close);
+      await db.authDao.save(
+        provider: YandexAuth.provider,
+        accessToken: 'fresh_tok',
+        refreshToken: 'ref_1',
+        expiresAtEpochMs: DateTime.now()
+            .add(const Duration(hours: 1))
+            .millisecondsSinceEpoch,
+        uid: '77',
+        login: 'u',
+      );
+
+      final sessionCalls = <(String, Object?)>[];
+      var expireNextSessionFeedback = false;
+
+      final apiDio = Dio(
+        BaseOptions(
+          baseUrl: 'https://api.music.yandex.net',
+          validateStatus: (s) => s != null && s < 600,
+        ),
+      );
+      final oauthDio = Dio(
+        BaseOptions(validateStatus: (s) => s != null && s < 600),
+      )..httpClientAdapter = oauthAdapter;
+      final api = YandexApi(token: 'fresh_tok', dio: apiDio);
+      apiDio.httpClientAdapter = _Adapter((opts) {
+        sessionCalls.add((opts.path, opts.data));
+        if (opts.path.contains('/account/status')) {
+          return _json({
+            'result': {
+              'account': {'uid': 77, 'login': 'u'},
+              'plus': {'hasPlus': true},
+            },
+          });
+        }
+        if (opts.path == '/rotor/session/new') {
+          return _json({
+            'result': {
+              'radioSessionId': 'sess_1',
+              'batchId': 'batch_A',
+              'sequence': [
+                {
+                  'track': {'id': '101', 'title': 'T101'},
+                },
+              ],
+            },
+          });
+        }
+        if (opts.path == '/rotor/session/sess_1/tracks') {
+          return _json({
+            'result': {
+              'radioSessionId': 'sess_1',
+              'batchId': 'batch_B',
+              'sequence': [
+                {
+                  'track': {'id': '202', 'title': 'T202'},
+                },
+              ],
+            },
+          });
+        }
+        if (opts.path == '/rotor/session/sess_1/feedback') {
+          if (expireNextSessionFeedback) {
+            return _json({'error': 'gone'}, status: 410);
+          }
+          return _json({'result': 'ok'});
+        }
+        return _json({'result': 'ok'});
+      });
+
+      final auth = YandexAuth(db.authDao, api, oauth: oauthDio);
+      final source = YandexSource(api: api)..attachAuth(auth);
+
+      final wave = await source.station.waveMany(
+        batches: 2,
+        target: 2,
+        freshSession: true,
+      );
+      expect(wave.map((t) => t.ref.remoteId), ['101', '202']);
+
+      // Трек из 1-й пачки должен отправить batchId первой пачки, а не batch_B.
+      await source.reportPlaybackEvent(
+        wave.first,
+        PlaybackEventType.trackFinished,
+        const Duration(minutes: 2),
+        station: YandexStation.defaultStation,
+      );
+      final fb1 =
+          sessionCalls
+                  .where((c) => c.$1 == '/rotor/session/sess_1/feedback')
+                  .last
+                  .$2
+              as Map?;
+      expect(fb1?['batchId'], 'batch_A');
+      expect((fb1?['event'] as Map?)?['trackId'], '101');
+
+      // Истечение сессии (410) автоматически откатывается к station feedback.
+      expireNextSessionFeedback = true;
+      await source.reportPlaybackEvent(
+        wave.last,
+        PlaybackEventType.skip,
+        const Duration(seconds: 5),
+        station: YandexStation.defaultStation,
+      );
+      expect(
+        sessionCalls.any(
+          (c) => c.$1 == '/rotor/station/user:onyourwave/feedback',
+        ),
+        isTrue,
+      );
 
       await source.dispose();
       await auth.dispose();

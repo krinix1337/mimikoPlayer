@@ -8,7 +8,6 @@ import 'package:workmanager/workmanager.dart';
 import '../../app_providers.dart';
 import '../../app_services.dart';
 import '../../core/logging/app_logger.dart';
-import '../../core/prefs/prefs_store.dart';
 import 'download_scheduler.dart';
 import 'download_service.dart';
 
@@ -26,8 +25,7 @@ void downloadCallbackDispatcher() {
       DartPluginRegistrant.ensureInitialized();
 
       final services = AppServices.ensure();
-      await services.applyPreferences();
-      initialPrefs = await loadPrefs(services.db);
+      initialPrefs = await services.applyPreferences();
       try {
         await services.restoreAccount();
       } on Object {

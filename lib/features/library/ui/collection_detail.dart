@@ -9,6 +9,7 @@ import '../../../app_providers.dart';
 import '../playlist_cover.dart';
 import '../track_list_text.dart';
 import '../../../core/db/daos/library_dao.dart';
+import '../../../core/logging/app_logger.dart';
 import '../../../core/platform/mimiko_platform.dart';
 import '../../../core/sources/source_dto.dart';
 import '../../../features/player/player_snapshot.dart';
@@ -18,6 +19,7 @@ import '../../../router/routes.dart';
 import '../../../theme/app_motion.dart';
 import '../../../features/downloads/download_service.dart';
 import '../../../features/player/ui/mini_player.dart';
+import '../../import/track_list_sheet.dart';
 import '../playlist_create.dart';
 import '../../../widgets/glass_top_bar.dart';
 import '../../../widgets/pressable.dart';
@@ -25,9 +27,11 @@ import '../../../widgets/track_cover.dart';
 import '../../../widgets/track_tile.dart';
 import 'collection_facets.dart';
 import 'collection_screen.dart' show SectionHeader, showSortSheet;
-import '../../../widgets/expressive_loader.dart';
+import '../../../widgets/expressive_cards.dart';
+import '../../../widgets/expressive_skeleton.dart';
 import '../../../widgets/fab_menu.dart';
-import '../../../widgets/play_shuffle_row.dart';
+import '../../../widgets/hero_actions.dart';
+import '../../../widgets/select_pill.dart';
 
 /// Один раздел коллекции на весь экран: заголовок, счётчик, play/shuffle
 /// и список с тем же сортиром, что и на главной.
@@ -42,6 +46,8 @@ class CollectionKindScreen extends ConsumerStatefulWidget {
 }
 
 class _CollectionKindScreenState extends ConsumerState<CollectionKindScreen> {
+  final ScrollController _scroll = ScrollController();
+
   CollectionKind get kind => widget.kind;
 
   /// Выбранный фильтр по источнику или жанру; null — все треки.
@@ -57,6 +63,20 @@ class _CollectionKindScreenState extends ConsumerState<CollectionKindScreen> {
 
   List<CollectionRow> _filtered(List<CollectionRow> all) =>
       applyFacet(all, _facets, _facet);
+
+  @override
+  void dispose() {
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  IconData get _kindIcon => switch (kind) {
+    CollectionKind.liked => Icons.favorite_rounded,
+    CollectionKind.disliked => Icons.thumb_down_alt_rounded,
+    CollectionKind.files => Icons.folder_rounded,
+    CollectionKind.recent => Icons.history_rounded,
+    CollectionKind.downloaded => Icons.offline_pin_rounded,
+  };
 
   @override
   Widget build(BuildContext context) {
@@ -75,9 +95,84 @@ class _CollectionKindScreenState extends ConsumerState<CollectionKindScreen> {
     return MiniPlayerHost(
       child: Scaffold(
         body: rows.when(
-          loading: () => const Center(child: ExpressiveLoader()),
-          error: (error, _) => _ErrorBox(text: l.dbError('$error')),
-          data: (data) => _list(context, l, title, data, _filtered(data)),
+          loading: () => _statusView(
+            context,
+            title,
+            const SliverToBoxAdapter(child: _CollectionDetailSkeleton()),
+          ),
+          error: (error, _) => _statusView(
+            context,
+            title,
+            SliverFillRemaining(
+              hasScrollBody: false,
+              child: _ExpressiveEmptyView(
+                icon: Icons.error_outline_rounded,
+                text: l.dbError('$error'),
+                action: FilledButton.tonalIcon(
+                  onPressed: () => ref.invalidate(collectionProvider(kind)),
+                  icon: const Icon(Icons.refresh_rounded, size: 18),
+                  label: Text(l.commonRetry),
+                ),
+              ),
+            ),
+          ),
+          data: (data) => _content(context, l, title, data, _filtered(data)),
+        ),
+      ),
+    );
+  }
+
+  Widget _statusView(
+    BuildContext context,
+    String title,
+    Widget sliver,
+  ) =>
+      Stack(
+        fit: StackFit.expand,
+        children: [
+          CustomScrollView(
+            controller: _scroll,
+            slivers: [sliver, const SliverBottomInset()],
+          ),
+          Positioned(
+            top: 0,
+            left: 0,
+            right: 0,
+            child: GlassTopBar(
+              title: title,
+              controller: _scroll,
+              revealAt: 160,
+            ),
+          ),
+        ],
+      );
+
+  Widget _buildHeroCover(BuildContext context, List<String> covers) {
+    if (covers.isNotEmpty) {
+      return _CoverMosaic(covers: covers.take(4).toList(), size: 200);
+    }
+    final scheme = Theme.of(context).colorScheme;
+    final colors = kind == CollectionKind.liked
+        ? const [Color(0xFFFF6B6B), Color(0xFFC62828)]
+        : [
+            scheme.primary.withValues(alpha: 0.72),
+            scheme.tertiary.withValues(alpha: 0.48),
+          ];
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: colors,
+        ),
+      ),
+      child: Center(
+        child: Icon(
+          _kindIcon,
+          size: 76,
+          color: kind == CollectionKind.liked
+              ? Colors.white
+              : scheme.onPrimary.withValues(alpha: 0.92),
         ),
       ),
     );
@@ -86,88 +181,165 @@ class _CollectionKindScreenState extends ConsumerState<CollectionKindScreen> {
   /// [shown] — список после фильтра. Считается один раз на сборку: раньше
   /// фильтр прогонялся заново для каждой строки, и длинная коллекция с
   /// выбранным жанром прокручивалась рывками.
-  Widget _list(
+  Widget _content(
     BuildContext context,
     AppLocalizations l,
     String title,
     List<CollectionRow> data,
     List<CollectionRow> shown,
   ) {
-    return CustomScrollView(
-      slivers: [
-        SliverAppBar(
-          pinned: true,
-          backgroundColor: Theme.of(context).colorScheme.surface,
-          title: Text(title),
-          actions: [
-            if (kind == CollectionKind.liked)
-              IconButton(
-                tooltip: l.collectionDownloadAllLikes,
-                icon: const Icon(Icons.download_rounded),
-                onPressed: () => _downloadAll(context, ref),
+    final theme = Theme.of(context);
+    final covers = shown
+        .map((row) => row.coverPath ?? row.coverUrl)
+        .whereType<String>()
+        .toList();
+    final totalSec = shown.fold<int>(0, (sum, row) => sum + row.durationSec);
+    final minutes = totalSec ~/ 60;
+    final duration = minutes < 60
+        ? l.listenedMinutes(minutes)
+        : '${l.listenedHours(minutes ~/ 60)} ${l.listenedMinutes(minutes % 60)}';
+    final subtitle = shown.isEmpty
+        ? l.collectionCount(0)
+        : '${l.collectionCount(shown.length)} · $duration';
+
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        CustomScrollView(
+          controller: _scroll,
+          slivers: [
+            SliverToBoxAdapter(
+              child: CoverHeroBackdrop(
+                coverUrl: covers.firstOrNull,
+                coverSize: 200,
+                coverRadius: 22,
+                glowColor: kind == CollectionKind.liked
+                    ? const Color(0xFFE53935)
+                    : null,
+                coverChild: _buildHeroCover(context, covers),
               ),
-            if (shown.isNotEmpty)
-              IconButton(
-                tooltip: l.trackListCopy,
-                icon: const Icon(Icons.content_copy_rounded),
-                onPressed: () => copyTrackList(context, shown),
-              ),
-            IconButton(
-              tooltip: l.collectionSort,
-              icon: const Icon(Icons.swap_vert_rounded),
-              onPressed: () => showSortSheet(context, ref),
             ),
-          ],
-        ),
-        if (data.isEmpty)
-          SliverFillRemaining(
-            hasScrollBody: false,
-            child: Center(
+            SliverToBoxAdapter(
               child: Padding(
-                padding: const EdgeInsets.all(28),
-                child: Text(
-                  _emptyFor(l),
-                  textAlign: TextAlign.center,
-                  style: Theme.of(context).textTheme.bodyLarge,
+                padding: const EdgeInsets.fromLTRB(20, 4, 20, 4),
+                child: Column(
+                  children: [
+                    Text(
+                      title,
+                      textAlign: TextAlign.center,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.headlineSmall?.copyWith(
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      subtitle,
+                      textAlign: TextAlign.center,
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: theme.colorScheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ],
                 ),
               ),
             ),
-          )
-        else ...[
-          SliverToBoxAdapter(
-            child: _CollectionHero(
-              kind: kind,
-              rows: shown,
-              onPlay: () => _play(context, ref, shown, 0),
-              onShuffle: () => _play(context, ref, shown, 0, shuffle: true),
-            ),
-          ),
-          // Фильтр по источнику и жанру, как в «Мне нравится» на ПК.
-          if (_hasFacets)
-            SliverToBoxAdapter(
-              child: FacetBar(
-                rows: data,
-                facets: _facets,
-                selected: _facet,
-                onSelect: (key) => setState(() => _facet = key),
+            if (data.isEmpty)
+              SliverFillRemaining(
+                hasScrollBody: false,
+                child: _ExpressiveEmptyView(
+                  icon: Icons.music_note_rounded,
+                  text: _emptyFor(l),
+                ),
+              )
+            else ...[
+              SliverToBoxAdapter(
+                child: HeroActionRow(
+                  items: [
+                    if (kind == CollectionKind.liked)
+                      HeroActionItem(
+                        icon: Icons.download_rounded,
+                        label: l.playerDownload,
+                        tooltip: l.collectionDownloadAllLikes,
+                        onTap: () => _downloadAll(context, ref),
+                      ),
+                    HeroActionItem(
+                      icon: Icons.shuffle_rounded,
+                      label: l.collectionShuffleAll,
+                      onTap: shown.isEmpty
+                          ? null
+                          : () => _play(context, ref, shown, 0, shuffle: true),
+                    ),
+                    HeroActionItem(
+                      icon: Icons.content_copy_rounded,
+                      label: l.trackListCopy,
+                      onTap: shown.isEmpty
+                          ? null
+                          : () => copyTrackList(context, shown),
+                    ),
+                    HeroActionItem(
+                      icon: Icons.play_arrow_rounded,
+                      label: l.commonPlay,
+                      primary: true,
+                      onTap: shown.isEmpty
+                          ? null
+                          : () => _play(context, ref, shown, 0),
+                    ),
+                  ],
+                ),
               ),
-            ),
-          SliverList.builder(
-            itemCount: shown.length,
-            itemBuilder: (context, index) => RiseIn(
-              delay: Duration(milliseconds: (index * 18).clamp(0, 180)),
-              offset: 12,
-              child: TrackTile(
-                row: shown[index],
-                queue: shown,
-                index: index,
-                kind: kind.name,
-                sourceTitle: title,
+              // Фильтр по источнику и жанру, как в «Мне нравится» на ПК.
+              if (_hasFacets)
+                SliverToBoxAdapter(
+                  child: FacetBar(
+                    rows: data,
+                    facets: _facets,
+                    selected: _facet,
+                    onSelect: (key) => setState(() => _facet = key),
+                  ),
+                ),
+              const SliverToBoxAdapter(child: SizedBox(height: 6)),
+              if (shown.isEmpty)
+                SliverFillRemaining(
+                  hasScrollBody: false,
+                  child: _ExpressiveEmptyView(
+                    icon: Icons.filter_alt_off_rounded,
+                    text: l.searchNoResults,
+                  ),
+                )
+              else
+                SliverList.builder(
+                  itemCount: shown.length,
+                  itemBuilder: (context, index) => TrackTile(
+                    row: shown[index],
+                    queue: shown,
+                    index: index,
+                    kind: kind.name,
+                    sourceTitle: title,
+                  ),
+                ),
+            ],
+            const SliverBottomInset(),
+          ],
+        ),
+        Positioned(
+          top: 0,
+          left: 0,
+          right: 0,
+          child: GlassTopBar(
+            title: title,
+            controller: _scroll,
+            revealAt: 300,
+            actions: [
+              IconButton(
+                tooltip: l.collectionSort,
+                icon: const Icon(Icons.swap_vert_rounded),
+                onPressed: () => showSortSheet(context, ref),
               ),
-            ),
+            ],
           ),
-        ],
-        const SliverBottomInset(),
+        ),
       ],
     );
   }
@@ -211,349 +383,20 @@ class _CollectionKindScreenState extends ConsumerState<CollectionKindScreen> {
         context,
       ).collectionDownloaded,
     };
-    await controller.playQueue(
-      [for (final row in rows) row.localTrackId],
-      startIndex: shuffle ? shuffleStartIndex(rows.length) : index,
-      sourceHint: {'kind': kind.name, 'title': title},
+    unawaited(
+      controller
+          .playQueue(
+            [for (final row in rows) row.localTrackId],
+            startIndex: shuffle ? shuffleStartIndex(rows.length) : index,
+            sourceHint: {'kind': kind.name, 'title': title},
+          )
+          .then((_) {
+            if (shuffle) {
+              return controller.setShuffle(PlaybackShuffle.shuffled);
+            }
+          }),
     );
-    if (shuffle) {
-      await controller.setShuffle(PlaybackShuffle.shuffled);
-    }
     openPlayerAfterPlay(router);
-  }
-}
-
-/// Шапка раздела: крупная мозаика, счётчик, длительность и действия.
-/// Обложка живёт на световом ореоле — это даёт глубину без тяжёлого блюра.
-class _CollectionHero extends StatelessWidget {
-  const _CollectionHero({
-    required this.kind,
-    required this.rows,
-    required this.onPlay,
-    required this.onShuffle,
-  });
-
-  final CollectionKind kind;
-  final List<CollectionRow> rows;
-  final VoidCallback onPlay;
-  final VoidCallback onShuffle;
-
-  @override
-  Widget build(BuildContext context) {
-    final l = AppLocalizations.of(context);
-    final theme = Theme.of(context);
-    final scheme = theme.colorScheme;
-    final covers = rows
-        .map((row) => row.coverPath ?? row.coverUrl)
-        .whereType<String>()
-        .toList();
-    final totalSec = rows.fold<int>(0, (sum, row) => sum + row.durationSec);
-    final minutes = totalSec ~/ 60;
-    final duration = minutes < 60
-        ? l.listenedMinutes(minutes)
-        : '${l.listenedHours(minutes ~/ 60)} ${l.listenedMinutes(minutes % 60)}';
-
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 14, 16, 22),
-      child: Column(
-        children: [
-          _HeroArtwork(covers: covers, kind: kind),
-          const SizedBox(height: 20),
-          Text(
-            l.collectionCount(rows.length),
-            textAlign: TextAlign.center,
-            style: theme.textTheme.headlineSmall?.copyWith(
-              fontWeight: FontWeight.w700,
-            ),
-          ),
-          if (rows.isNotEmpty) ...[
-            const SizedBox(height: 8),
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
-              decoration: BoxDecoration(
-                color: scheme.surfaceContainerHigh,
-                borderRadius: BorderRadius.circular(999),
-              ),
-              child: Text(
-                duration,
-                style: theme.textTheme.labelMedium?.copyWith(
-                  color: scheme.onSurfaceVariant,
-                ),
-              ),
-            ),
-          ],
-          const SizedBox(height: 18),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              Flexible(
-                child: _HeroButton(
-                  primary: true,
-                  icon: Icons.play_arrow_rounded,
-                  label: l.collectionPlayAll,
-                  onTap: onPlay,
-                ),
-              ),
-              const SizedBox(width: 10),
-              Flexible(
-                child: _HeroButton(
-                  primary: false,
-                  icon: Icons.shuffle_rounded,
-                  label: l.collectionShuffleAll,
-                  onTap: onShuffle,
-                ),
-              ),
-            ],
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-/// Стопка обложек с бликом по стеклу и жетоном раздела. Задние карточки
-/// выглядывают из-под основной и добавляют объём, не превращаясь в кашу.
-class _HeroArtwork extends StatelessWidget {
-  const _HeroArtwork({required this.covers, required this.kind});
-
-  final List<String> covers;
-  final CollectionKind kind;
-
-  static const _size = 176.0;
-
-  IconData get _icon => switch (kind) {
-    CollectionKind.liked => Icons.favorite_rounded,
-    CollectionKind.disliked => Icons.thumb_down_alt_rounded,
-    CollectionKind.files => Icons.folder_rounded,
-    CollectionKind.recent => Icons.history_rounded,
-    CollectionKind.downloaded => Icons.offline_pin_rounded,
-  };
-
-  @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    final radius = Motion.of(context).prefs.corner.radius + 6;
-    final shown = covers.take(4).toList();
-
-    return SizedBox(
-      width: _size + 28,
-      height: _size + 28,
-      child: Stack(
-        alignment: Alignment.center,
-        clipBehavior: Clip.none,
-        children: [
-          Positioned.fill(
-            child: DecoratedBox(
-              decoration: BoxDecoration(
-                shape: BoxShape.circle,
-                gradient: RadialGradient(
-                  colors: [
-                    scheme.primary.withValues(alpha: 0.30),
-                    scheme.tertiary.withValues(alpha: 0.10),
-                    Colors.transparent,
-                  ],
-                  stops: const [0, 0.55, 1],
-                ),
-              ),
-            ),
-          ),
-          if (shown.length > 1)
-            Transform.rotate(
-              angle: -0.055,
-              child: Container(
-                width: _size - 6,
-                height: _size - 6,
-                decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(radius),
-                  color: scheme.surfaceContainerHighest,
-                  border: Border.all(
-                    color: Colors.white.withValues(alpha: 0.10),
-                  ),
-                ),
-                clipBehavior: Clip.antiAlias,
-                child: TrackCover(
-                  url: shown[1],
-                  size: double.infinity,
-                  radius: radius,
-                ),
-              ),
-            ),
-          Container(
-            width: _size,
-            height: _size,
-            decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(radius),
-              border: Border.all(
-                color: Colors.white.withValues(alpha: 0.16),
-                width: 1,
-              ),
-              boxShadow: [
-                BoxShadow(
-                  color: Colors.black.withValues(alpha: 0.42),
-                  blurRadius: 34,
-                  offset: const Offset(0, 18),
-                ),
-                BoxShadow(
-                  color: scheme.primary.withValues(alpha: 0.12),
-                  blurRadius: 22,
-                  offset: const Offset(0, 6),
-                ),
-              ],
-            ),
-            clipBehavior: Clip.antiAlias,
-            child: Stack(
-              fit: StackFit.expand,
-              children: [
-                if (shown.isEmpty)
-                  DecoratedBox(
-                    decoration: BoxDecoration(
-                      gradient: LinearGradient(
-                        begin: Alignment.topLeft,
-                        end: Alignment.bottomRight,
-                        colors: [
-                          scheme.primary.withValues(alpha: 0.65),
-                          scheme.tertiary.withValues(alpha: 0.40),
-                        ],
-                      ),
-                    ),
-                    child: Icon(
-                      _icon,
-                      size: 64,
-                      color: scheme.onPrimary.withValues(alpha: 0.92),
-                    ),
-                  )
-                else
-                  _CoverMosaic(covers: shown, size: _size),
-                // Стеклянный блик по диагонали: верхняя левая четверть
-                // светлее, к центру растворяется.
-                IgnorePointer(
-                  child: DecoratedBox(
-                    decoration: BoxDecoration(
-                      gradient: LinearGradient(
-                        begin: Alignment.topLeft,
-                        end: Alignment.bottomRight,
-                        colors: [
-                          Colors.white.withValues(alpha: 0.20),
-                          Colors.white.withValues(alpha: 0.03),
-                          Colors.transparent,
-                        ],
-                        stops: const [0, 0.38, 0.72],
-                      ),
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ),
-          Positioned(
-            right: 0,
-            bottom: 0,
-            child: Container(
-              width: 54,
-              height: 54,
-              decoration: BoxDecoration(
-                shape: BoxShape.circle,
-                gradient: LinearGradient(
-                  begin: Alignment.topLeft,
-                  end: Alignment.bottomRight,
-                  colors: [scheme.primary, scheme.tertiary],
-                ),
-                border: Border.all(
-                  color: scheme.surfaceContainerHighest.withValues(alpha: 0.9),
-                  width: 3,
-                ),
-                boxShadow: [
-                  BoxShadow(
-                    color: scheme.primary.withValues(alpha: 0.3),
-                    blurRadius: 18,
-                    offset: const Offset(0, 6),
-                  ),
-                ],
-              ),
-              child: Icon(_icon, size: 26, color: scheme.onPrimary),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-/// Пара действий под шапкой. Основная — заливка акцентом с мягким свечением,
-/// вторичная — стеклянная капсула.
-class _HeroButton extends StatelessWidget {
-  const _HeroButton({
-    required this.primary,
-    required this.icon,
-    required this.label,
-    required this.onTap,
-  });
-
-  final bool primary;
-  final IconData icon;
-  final String label;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final scheme = theme.colorScheme;
-    final radius = BorderRadius.circular(
-      Motion.of(context).prefs.corner.radius * 1.4,
-    );
-    final foreground = primary ? scheme.onPrimary : scheme.onSurface;
-
-    return PressableScale(
-      onTap: onTap,
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
-        decoration: BoxDecoration(
-          borderRadius: radius,
-          gradient: primary
-              ? LinearGradient(
-                  begin: Alignment.topLeft,
-                  end: Alignment.bottomRight,
-                  colors: [
-                    scheme.primary,
-                    Color.lerp(scheme.primary, scheme.tertiary, 0.35) ??
-                        scheme.primary,
-                  ],
-                )
-              : null,
-          color: primary ? null : scheme.surfaceContainerHigh,
-          border: primary
-              ? Border.all(color: Colors.white.withValues(alpha: 0.20))
-              : Border.all(color: scheme.outlineVariant),
-          boxShadow: primary
-              ? [
-                  BoxShadow(
-                    color: scheme.primary.withValues(alpha: 0.28),
-                    blurRadius: 20,
-                    offset: const Offset(0, 8),
-                  ),
-                ]
-              : null,
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(icon, size: 20, color: foreground),
-            const SizedBox(width: 6),
-            Flexible(
-              child: Text(
-                label,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: theme.textTheme.labelLarge?.copyWith(
-                  color: foreground,
-                  fontWeight: FontWeight.w700,
-                ),
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
   }
 }
 
@@ -583,7 +426,9 @@ class _CoverMosaic extends StatelessWidget {
   }
 }
 
-/// Сетка импортированных плейлистов.
+enum _PlaylistsFilter { all, own, liked, albums }
+
+/// Плейлисты и понравившиеся альбомы коллекции с разделением по разделам.
 class PlaylistsScreen extends ConsumerStatefulWidget {
   const PlaylistsScreen({super.key});
 
@@ -592,6 +437,9 @@ class PlaylistsScreen extends ConsumerStatefulWidget {
 }
 
 class _PlaylistsScreenState extends ConsumerState<PlaylistsScreen> {
+  bool _importingYandex = false;
+  _PlaylistsFilter _filter = _PlaylistsFilter.all;
+
   @override
   void initState() {
     super.initState();
@@ -609,23 +457,50 @@ class _PlaylistsScreenState extends ConsumerState<PlaylistsScreen> {
     }
   }
 
+  Future<void> _importByLink() async {
+    final result = await showTrackListImportSheet(context, byLink: true);
+    if (result?.playlistId != null && mounted) {
+      ref.invalidate(playlistsProvider);
+      context.push(Routes.playlist(result!.playlistId!));
+    }
+  }
+
   Future<void> _importFromYandex() async {
+    if (_importingYandex) return;
+    _importingYandex = true;
     final l = AppLocalizations.of(context);
     final messenger = ScaffoldMessenger.of(context);
+    messenger
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(l.collectionImporting)));
+    AppLogger.instance.info('плейлисты: запуск ручного импорта из Яндекса');
     try {
+      final services = ref.read(appServicesProvider);
+      final source = ref.read(yandexSourceProvider);
       final lists = await importYandexPlaylists(
-        source: ref.read(yandexSourceProvider),
-        db: ref.read(appServicesProvider).db,
+        source: source,
+        db: services.db,
       );
+      await importYandexLikedAlbums(source: source, db: services.db);
       if (!mounted) return;
       ref.invalidate(playlistsProvider);
-      messenger.showSnackBar(
-        SnackBar(content: Text(l.collectionImportedPlaylists(lists))),
-      );
+      ref.invalidate(likedAlbumsProvider);
+      AppLogger.instance.info('плейлисты: импортировано $lists');
+      messenger
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(content: Text(l.collectionImportedPlaylists(lists))),
+        );
     } on Object catch (error) {
-      messenger.showSnackBar(
-        SnackBar(content: Text(l.collectionImportFailed('$error'))),
-      );
+      AppLogger.instance.warn('плейлисты: ошибка импорта: $error');
+      if (!mounted) return;
+      messenger
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(content: Text(l.collectionImportFailed('$error'))),
+        );
+    } finally {
+      _importingYandex = false;
     }
   }
 
@@ -633,6 +508,8 @@ class _PlaylistsScreenState extends ConsumerState<PlaylistsScreen> {
   Widget build(BuildContext context) {
     final l = AppLocalizations.of(context);
     final playlists = ref.watch(playlistsProvider);
+    final albums = ref.watch(likedAlbumsProvider);
+    final albumRows = albums.value ?? const <LikedAlbumOverview>[];
 
     // Мини-плеер плавает поверх страницы, как во вкладках.
     final yandexReady =
@@ -658,9 +535,14 @@ class _PlaylistsScreenState extends ConsumerState<PlaylistsScreen> {
                   if (yandexReady)
                     FabMenuItem(
                       icon: Icons.cloud_download_outlined,
-                      label: l.importTitle,
+                      label: l.collectionImportPlaylists,
                       onTap: _importFromYandex,
                     ),
+                  FabMenuItem(
+                    icon: Icons.link_rounded,
+                    label: l.importLinkTitle,
+                    onTap: _importByLink,
+                  ),
                   FabMenuItem(
                     icon: Icons.playlist_add_rounded,
                     label: l.playlistCreate,
@@ -670,78 +552,338 @@ class _PlaylistsScreenState extends ConsumerState<PlaylistsScreen> {
               ),
             ),
           ),
-          body: RefreshIndicator(
-            onRefresh: () =>
-                ref.read(playlistSyncProvider.notifier).refresh(force: true),
-            child: CustomScrollView(
-              physics: const AlwaysScrollableScrollPhysics(),
-              slivers: [
-                // Крупный заголовок; создание плейлиста — в FAB-меню.
-                SliverAppBar(
-                  pinned: true,
-                  toolbarHeight: 72,
-                  backgroundColor: Theme.of(context).colorScheme.surface,
-                  title: Text(l.collectionPlaylists),
-                  titleTextStyle: Theme.of(context).textTheme.headlineMedium,
+          body: SafeArea(
+            bottom: false,
+            child: RefreshIndicator(
+              onRefresh: () =>
+                  ref.read(playlistSyncProvider.notifier).refresh(force: true),
+              child: CustomScrollView(
+                physics: const AlwaysScrollableScrollPhysics(),
+                slivers: [
+                  // Крупный заголовок; создание плейлиста — в FAB-меню.
+                  SliverAppBar(
+                    primary: false,
+                    floating: true,
+                    toolbarHeight: 64,
+                    leadingWidth: 64,
+                    backgroundColor: Theme.of(context).colorScheme.surface,
+                    surfaceTintColor: Colors.transparent,
+                    leading: const Padding(
+                      padding: EdgeInsets.only(left: 12),
+                      child: Center(child: ExpressiveBackButton()),
+                    ),
+                    title: Text(l.collectionPlaylists),
+                    titleTextStyle: Theme.of(context).textTheme.headlineMedium
+                        ?.copyWith(fontWeight: FontWeight.w700),
+                  ),
+                  ...switch (playlists) {
+                    AsyncError(:final error) => [
+                      SliverFillRemaining(
+                        hasScrollBody: false,
+                        child: _ExpressiveEmptyView(
+                          icon: Icons.error_outline_rounded,
+                          text: l.dbError('$error'),
+                          action: FilledButton.tonalIcon(
+                            onPressed: () => ref.invalidate(playlistsProvider),
+                            icon: const Icon(Icons.refresh_rounded, size: 18),
+                            label: Text(l.commonRetry),
+                          ),
+                        ),
+                      ),
+                    ],
+                    AsyncData(:final value) => _buildContentSlivers(
+                      context,
+                      l,
+                      value,
+                      albumRows,
+                    ),
+                    _ => [
+                      const SliverToBoxAdapter(
+                        child: _PlaylistListSkeleton(showFilterBar: true),
+                      ),
+                    ],
+                  },
+                  const SliverBottomInset(),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  List<Widget> _buildContentSlivers(
+    BuildContext context,
+    AppLocalizations l,
+    List<PlaylistOverview> allPlaylists,
+    List<LikedAlbumOverview> likedAlbums,
+  ) {
+    final own = <PlaylistOverview>[
+      for (final p in allPlaylists)
+        if (p.effectiveKind == 'user' || p.effectiveKind == 'local') p,
+    ];
+    final likedPlaylists = <PlaylistOverview>[
+      for (final p in allPlaylists)
+        if (p.effectiveKind != 'user' && p.effectiveKind != 'local') p,
+    ];
+
+    final allTotal = own.length + likedPlaylists.length + likedAlbums.length;
+    final emptyEverywhere = allPlaylists.isEmpty && likedAlbums.isEmpty;
+
+    final slivers = <Widget>[
+      SliverToBoxAdapter(
+        child: SelectPillStrip(
+          padding: const EdgeInsets.fromLTRB(16, 2, 16, 12),
+          pills: [
+            SelectPill(
+              label: '${l.filterAll} · $allTotal',
+              selected: _filter == _PlaylistsFilter.all,
+              onTap: () => setState(() => _filter = _PlaylistsFilter.all),
+            ),
+            SelectPill(
+              label: '${l.playlistsOwnTab} · ${own.length}',
+              selected: _filter == _PlaylistsFilter.own,
+              onTap: () => setState(() => _filter = _PlaylistsFilter.own),
+            ),
+            SelectPill(
+              label: '${l.playlistsLikedTab} · ${likedPlaylists.length}',
+              selected: _filter == _PlaylistsFilter.liked,
+              onTap: () => setState(() => _filter = _PlaylistsFilter.liked),
+            ),
+            SelectPill(
+              label: '${l.albumsTitle} · ${likedAlbums.length}',
+              selected: _filter == _PlaylistsFilter.albums,
+              onTap: () => setState(() => _filter = _PlaylistsFilter.albums),
+            ),
+          ],
+        ),
+      ),
+    ];
+
+    if (emptyEverywhere) {
+      slivers.add(
+        SliverFillRemaining(
+          hasScrollBody: false,
+          child: _ExpressiveEmptyView(
+            icon: Icons.queue_music_rounded,
+            text: l.collectionEmptyPlaylists,
+            action: FilledButton.tonalIcon(
+              onPressed: _create,
+              icon: const Icon(Icons.playlist_add_rounded),
+              label: Text(l.playlistCreate),
+            ),
+          ),
+        ),
+      );
+      return slivers;
+    }
+
+    if (_filter == _PlaylistsFilter.all || _filter == _PlaylistsFilter.own) {
+      if (_filter == _PlaylistsFilter.own) {
+        slivers.add(
+          SliverToBoxAdapter(child: _CreatePlaylistRow(onTap: _create)),
+        );
+      }
+      if (own.isNotEmpty) {
+        if (_filter == _PlaylistsFilter.all) {
+          slivers.add(
+            SliverToBoxAdapter(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(16, 6, 16, 4),
+                child: SectionHeader(title: l.playlistsOwnTab),
+              ),
+            ),
+          );
+        }
+        slivers.add(
+          SliverList.builder(
+            itemCount: own.length,
+            itemBuilder: (context, index) => _PlaylistListTile(
+              playlist: own[index],
+              delay: Duration(milliseconds: (index * 18).clamp(0, 160)),
+            ),
+          ),
+        );
+      } else if (_filter == _PlaylistsFilter.own) {
+        slivers.add(
+          SliverToBoxAdapter(
+            child: _EmptyFilterHint(text: l.collectionEmptyOwnPlaylists),
+          ),
+        );
+      }
+    }
+
+    if (_filter == _PlaylistsFilter.all || _filter == _PlaylistsFilter.liked) {
+      if (likedPlaylists.isNotEmpty) {
+        if (_filter == _PlaylistsFilter.all) {
+          slivers.add(
+            SliverToBoxAdapter(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(16, 14, 16, 4),
+                child: SectionHeader(title: l.playlistsLikedTab),
+              ),
+            ),
+          );
+        }
+        slivers.add(
+          SliverList.builder(
+            itemCount: likedPlaylists.length,
+            itemBuilder: (context, index) => _PlaylistListTile(
+              playlist: likedPlaylists[index],
+              delay: Duration(milliseconds: (index * 18).clamp(0, 160)),
+            ),
+          ),
+        );
+      } else if (_filter == _PlaylistsFilter.liked) {
+        slivers.add(
+          SliverToBoxAdapter(
+            child: _EmptyFilterHint(text: l.collectionEmptyLikedPlaylists),
+          ),
+        );
+      }
+    }
+
+    if (_filter == _PlaylistsFilter.all ||
+        _filter == _PlaylistsFilter.albums) {
+      if (likedAlbums.isNotEmpty) {
+        if (_filter == _PlaylistsFilter.all) {
+          slivers.add(
+            SliverToBoxAdapter(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(16, 14, 16, 4),
+                child: SectionHeader(title: l.playlistsLikedAlbumsSection),
+              ),
+            ),
+          );
+        }
+        slivers.add(
+          SliverList.builder(
+            itemCount: likedAlbums.length,
+            itemBuilder: (context, index) => _LikedAlbumListTile(
+              album: likedAlbums[index],
+              delay: Duration(milliseconds: (index * 18).clamp(0, 160)),
+            ),
+          ),
+        );
+      } else if (_filter == _PlaylistsFilter.albums) {
+        slivers.add(
+          SliverToBoxAdapter(child: _EmptyFilterHint(text: l.albumsEmpty)),
+        );
+      }
+    }
+
+    return slivers;
+  }
+}
+
+class _ExpressiveEmptyView extends StatelessWidget {
+  const _ExpressiveEmptyView({
+    required this.icon,
+    required this.text,
+    this.action,
+  });
+
+  final IconData icon;
+  final String text;
+  final Widget? action;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 32),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ExpressiveShapeBadge(
+              size: 72,
+              lobes: 9,
+              depth: 0.08,
+              backgroundColor: scheme.surfaceContainerHigh,
+              child: Icon(icon, size: 32, color: scheme.primary),
+            ),
+            const SizedBox(height: 14),
+            Text(
+              text,
+              textAlign: TextAlign.center,
+              style: theme.textTheme.bodyLarge?.copyWith(
+                color: scheme.onSurfaceVariant,
+              ),
+            ),
+            if (action != null) ...[
+              const SizedBox(height: 16),
+              action!,
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _EmptyFilterHint extends StatelessWidget {
+  const _EmptyFilterHint({required this.text});
+
+  final String text;
+
+  @override
+  Widget build(BuildContext context) => _ExpressiveEmptyView(
+    icon: Icons.library_music_outlined,
+    text: text,
+  );
+}
+
+class _CreatePlaylistRow extends StatelessWidget {
+  const _CreatePlaylistRow({required this.onTap});
+
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final l = AppLocalizations.of(context);
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final outer = Motion.of(context).prefs.corner.radius.clamp(14.0, 22.0);
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+      child: PressableScale(
+        minScale: 0.985,
+        onTap: onTap,
+        child: Material(
+          color: expressiveCardColor(scheme),
+          borderRadius: BorderRadius.circular(outer),
+          clipBehavior: Clip.antiAlias,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+            child: Row(
+              children: [
+                ExpressiveShapeBadge(
+                  size: 56,
+                  lobes: 4,
+                  depth: 0.14,
+                  backgroundColor: scheme.primaryContainer,
+                  child: Icon(
+                    Icons.playlist_add_rounded,
+                    size: 26,
+                    color: scheme.onPrimaryContainer,
+                  ),
                 ),
-                switch (playlists) {
-                  AsyncError(:final error) => SliverFillRemaining(
-                    hasScrollBody: false,
-                    child: _ErrorBox(text: l.dbError('$error')),
-                  ),
-                  AsyncData(:final value) when value.isEmpty =>
-                    SliverFillRemaining(
-                      hasScrollBody: false,
-                      child: Center(
-                        child: Padding(
-                          padding: const EdgeInsets.all(28),
-                          child: Column(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Text(
-                                l.collectionEmptyPlaylists,
-                                textAlign: TextAlign.center,
-                                style: Theme.of(context).textTheme.bodyLarge,
-                              ),
-                              const SizedBox(height: 16),
-                              FilledButton.tonalIcon(
-                                onPressed: _create,
-                                icon: const Icon(Icons.add_rounded),
-                                label: Text(l.playlistCreate),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                    ),
-                  AsyncData(:final value) => SliverPadding(
-                    padding: const EdgeInsets.fromLTRB(16, 0, 16, 24),
-                    sliver: SliverGrid(
-                      gridDelegate: SliverGridDelegateWithMaxCrossAxisExtent(
-                        maxCrossAxisExtent: 220,
-                        mainAxisSpacing: 14,
-                        crossAxisSpacing: 14,
-                        childAspectRatio: 0.78,
-                      ),
-                      delegate: SliverChildBuilderDelegate(
-                        childCount: value.length,
-                        (context, index) => RiseIn(
-                          delay: Duration(
-                            milliseconds: (index * 24).clamp(0, 200),
-                          ),
-                          child: _PlaylistCard(playlist: value[index]),
-                        ),
-                      ),
+                const SizedBox(width: 14),
+                Expanded(
+                  child: Text(
+                    l.playlistCreate,
+                    style: theme.textTheme.titleMedium?.copyWith(
+                      fontWeight: FontWeight.w600,
                     ),
                   ),
-                  _ => const SliverToBoxAdapter(
-                    child: Padding(
-                      padding: EdgeInsets.all(48),
-                      child: Center(child: ExpressiveLoader()),
-                    ),
-                  ),
-                },
-                const SliverBottomInset(),
+                ),
+                Icon(
+                  Icons.add_rounded,
+                  color: scheme.primary,
+                ),
               ],
             ),
           ),
@@ -751,35 +893,243 @@ class _PlaylistsScreenState extends ConsumerState<PlaylistsScreen> {
   }
 }
 
-class _PlaylistCard extends StatelessWidget {
-  const _PlaylistCard({required this.playlist});
+class _PlaylistListTile extends StatelessWidget {
+  const _PlaylistListTile({
+    required this.playlist,
+    this.delay = Duration.zero,
+  });
 
   final PlaylistOverview playlist;
+  final Duration delay;
 
   @override
   Widget build(BuildContext context) {
+    final l = AppLocalizations.of(context);
     final theme = Theme.of(context);
-    return PressableScale(
-      onTap: () => context.push(Routes.playlist(playlist.id)),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Expanded(
-            child: TrackCover(
-              url: playlist.coverUrl,
-              size: double.infinity,
-              radius: Motion.of(context).prefs.corner.radius * 0.6,
+    final scheme = theme.colorScheme;
+    final outer = Motion.of(context).prefs.corner.radius.clamp(14.0, 22.0);
+    final coverRadius = (outer - 6).clamp(8.0, 16.0);
+    final sub = [
+      l.commonTrackCount(playlist.trackCount),
+      if (playlist.source == 'local') l.collectionLocalTag,
+    ].join(' · ');
+
+    return RiseIn(
+      delay: delay,
+      offset: 10,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+        child: PressableScale(
+          minScale: 0.985,
+          onTap: () => context.push(Routes.playlist(playlist.id)),
+          child: Material(
+            color: expressiveCardColor(scheme),
+            borderRadius: BorderRadius.circular(outer),
+            clipBehavior: Clip.antiAlias,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+              child: Row(
+                children: [
+                  TrackCover(
+                    url: playlist.coverUrl,
+                    size: 58,
+                    radius: coverRadius,
+                  ),
+                  const SizedBox(width: 14),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          playlist.title,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.titleMedium?.copyWith(
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          sub,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            color: scheme.onSurfaceVariant,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  Icon(
+                    Icons.chevron_right_rounded,
+                    color: scheme.onSurfaceVariant,
+                  ),
+                ],
+              ),
             ),
           ),
-          const SizedBox(height: 8),
-          Text(
-            playlist.title,
-            maxLines: 2,
-            overflow: TextOverflow.ellipsis,
-            style: theme.textTheme.titleMedium,
+        ),
+      ),
+    );
+  }
+}
+
+class _LikedAlbumListTile extends StatelessWidget {
+  const _LikedAlbumListTile({
+    required this.album,
+    this.delay = Duration.zero,
+  });
+
+  final LikedAlbumOverview album;
+  final Duration delay;
+
+  @override
+  Widget build(BuildContext context) {
+    final l = AppLocalizations.of(context);
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final outer = Motion.of(context).prefs.corner.radius.clamp(14.0, 22.0);
+    final coverRadius = (outer - 6).clamp(8.0, 16.0);
+    final sub = [
+      if (album.artistName.isNotEmpty) album.artistName,
+      if (album.year != null) '${album.year}',
+      if (album.trackCount != null) l.commonTrackCount(album.trackCount!),
+    ].join(' · ');
+
+    return RiseIn(
+      delay: delay,
+      offset: 10,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+        child: PressableScale(
+          minScale: 0.985,
+          onTap: () => context.push(Routes.albumFor(album.remoteAlbumId)),
+          child: Material(
+            color: expressiveCardColor(scheme),
+            borderRadius: BorderRadius.circular(outer),
+            clipBehavior: Clip.antiAlias,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+              child: Row(
+                children: [
+                  TrackCover(
+                    url: album.coverUrl,
+                    size: 58,
+                    radius: coverRadius,
+                  ),
+                  const SizedBox(width: 14),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          album.title,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.titleMedium?.copyWith(
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        if (sub.isNotEmpty) ...[
+                          const SizedBox(height: 2),
+                          Text(
+                            sub,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: theme.textTheme.bodySmall?.copyWith(
+                              color: scheme.onSurfaceVariant,
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                  Icon(
+                    Icons.chevron_right_rounded,
+                    color: scheme.onSurfaceVariant,
+                  ),
+                ],
+              ),
+            ),
           ),
-          Text('${playlist.trackCount}', style: theme.textTheme.bodySmall),
-        ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Понравившиеся альбомы коллекции — отдельный раздел рядом с «Плейлистами».
+class AlbumsScreen extends ConsumerWidget {
+  const AlbumsScreen({super.key});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final l = AppLocalizations.of(context);
+    final albums = ref.watch(likedAlbumsProvider);
+
+    return MiniPlayerHost(
+      child: Scaffold(
+        body: SafeArea(
+          bottom: false,
+          child: RefreshIndicator(
+            onRefresh: () async {
+              final services = ref.read(appServicesProvider);
+              final source = ref.read(yandexSourceProvider);
+              await importYandexLikedAlbums(source: source, db: services.db);
+              ref.invalidate(likedAlbumsProvider);
+            },
+            child: CustomScrollView(
+              physics: const AlwaysScrollableScrollPhysics(),
+              slivers: [
+                SliverAppBar(
+                  primary: false,
+                  floating: true,
+                  toolbarHeight: 64,
+                  leadingWidth: 64,
+                  backgroundColor: Theme.of(context).colorScheme.surface,
+                  surfaceTintColor: Colors.transparent,
+                  leading: const Padding(
+                    padding: EdgeInsets.only(left: 12),
+                    child: Center(child: ExpressiveBackButton()),
+                  ),
+                  title: Text(l.albumsTitle),
+                  titleTextStyle: Theme.of(context).textTheme.headlineMedium
+                      ?.copyWith(fontWeight: FontWeight.w700),
+                ),
+                switch (albums) {
+                  AsyncError(:final error) => SliverFillRemaining(
+                    hasScrollBody: false,
+                    child: _ExpressiveEmptyView(
+                      icon: Icons.error_outline_rounded,
+                      text: l.dbError('$error'),
+                      action: FilledButton.tonalIcon(
+                        onPressed: () => ref.invalidate(likedAlbumsProvider),
+                        icon: const Icon(Icons.refresh_rounded, size: 18),
+                        label: Text(l.commonRetry),
+                      ),
+                    ),
+                  ),
+                  AsyncData(:final value) when value.isEmpty =>
+                    SliverFillRemaining(
+                      hasScrollBody: false,
+                      child: Center(child: _EmptyFilterHint(text: l.albumsEmpty)),
+                    ),
+                  AsyncData(:final value) => SliverList.builder(
+                    itemCount: value.length,
+                    itemBuilder: (context, index) => _LikedAlbumListTile(
+                      album: value[index],
+                      delay: Duration(milliseconds: (index * 18).clamp(0, 160)),
+                    ),
+                  ),
+                  _ => const SliverToBoxAdapter(
+                    child: _PlaylistListSkeleton(showFilterBar: false),
+                  ),
+                },
+                const SliverBottomInset(),
+              ],
+            ),
+          ),
+        ),
       ),
     );
   }
@@ -813,104 +1163,161 @@ class _PlaylistScreenState extends ConsumerState<PlaylistScreen> {
     return MiniPlayerHost(
       child: Scaffold(
         body: detail.when(
-          loading: () =>
-              _statusView(context, l, const Center(child: ExpressiveLoader())),
-          error: (error, _) =>
-              _statusView(context, l, Center(child: Text(l.dbError('$error')))),
+          loading: () => _statusView(
+            context,
+            const SliverToBoxAdapter(child: _CollectionDetailSkeleton()),
+          ),
+          error: (error, _) => _statusView(
+            context,
+            SliverFillRemaining(
+              hasScrollBody: false,
+              child: _ExpressiveEmptyView(
+                icon: Icons.error_outline_rounded,
+                text: l.dbError('$error'),
+                action: FilledButton.tonalIcon(
+                  onPressed: () =>
+                      ref.invalidate(playlistProvider(widget.playlistId)),
+                  icon: const Icon(Icons.refresh_rounded, size: 18),
+                  label: Text(l.commonRetry),
+                ),
+              ),
+            ),
+          ),
           data: (value) {
             if (value == null) {
               return _statusView(
                 context,
-                l,
-                Center(child: Text(l.playlistNotFound)),
+                SliverFillRemaining(
+                  hasScrollBody: false,
+                  child: _ExpressiveEmptyView(
+                    icon: Icons.queue_music_rounded,
+                    text: l.playlistNotFound,
+                  ),
+                ),
               );
             }
             final rows = value.rows;
-            final scheme = Theme.of(context).colorScheme;
+            final theme = Theme.of(context);
+            final subtitle = [
+              l.commonTrackCount(rows.length),
+              if (value.overview.source == 'local') l.collectionLocalTag,
+            ].join(' · ');
             return Stack(
               fit: StackFit.expand,
               children: [
-                // Лёгкий оттенок обложки на всей странице: низ больше не
-                // выглядит чёрной дырой вокруг мини-плеера и панели.
-                BlurredCover(url: value.overview.coverUrl, opacity: 0.16),
-                // Hero заканчивается плотной поверхностью, а страница под ним
-                // подсвечена обложкой: без моста на стыке видна тёмная полоса.
-                Positioned(
-                  top: 0,
-                  left: 0,
-                  right: 0,
-                  height: 470,
-                  child: IgnorePointer(
-                    child: DecoratedBox(
-                      decoration: BoxDecoration(
-                        gradient: LinearGradient(
-                          begin: Alignment.topCenter,
-                          end: Alignment.bottomCenter,
-                          colors: [
-                            scheme.surface,
-                            scheme.surface,
-                            scheme.surface.withValues(alpha: 0),
-                          ],
-                          stops: const [0, 380 / 470, 1],
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
                 CustomScrollView(
                   controller: _scroll,
                   slivers: [
                     SliverToBoxAdapter(
-                      child: _PlaylistHero(
-                        title: value.overview.title,
+                      child: CoverHeroBackdrop(
                         coverUrl: value.overview.coverUrl,
+                        coverSize: 200,
+                        coverRadius: 22,
                       ),
                     ),
                     SliverToBoxAdapter(
                       child: Padding(
-                        padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+                        padding: const EdgeInsets.fromLTRB(20, 4, 20, 4),
                         child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            SectionHeader(
-                              title: l.collectionCount(rows.length),
+                            Text(
+                              value.overview.title,
+                              textAlign: TextAlign.center,
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: theme.textTheme.headlineSmall?.copyWith(
+                                fontWeight: FontWeight.w700,
+                              ),
                             ),
-                            const SizedBox(height: 10),
-                            PlayShuffleRow(
-                              onPlay: rows.isEmpty
-                                  ? null
-                                  : () => _play(
-                                      context,
-                                      ref,
-                                      rows,
-                                      0,
-                                      title: value.overview.title,
-                                    ),
-                              onShuffle: rows.isEmpty
-                                  ? null
-                                  : () => _play(
-                                      context,
-                                      ref,
-                                      rows,
-                                      0,
-                                      title: value.overview.title,
-                                      shuffle: true,
-                                    ),
+                            const SizedBox(height: 4),
+                            Text(
+                              subtitle,
+                              style: theme.textTheme.bodySmall?.copyWith(
+                                color: theme.colorScheme.onSurfaceVariant,
+                              ),
                             ),
                           ],
                         ),
                       ),
                     ),
-                    SliverList.builder(
-                      itemCount: rows.length,
-                      itemBuilder: (context, index) => TrackTile(
-                        row: rows[index],
-                        queue: rows,
-                        index: index,
-                        kind: 'playlist',
-                        sourceTitle: value.overview.title,
+                    SliverToBoxAdapter(
+                      child: HeroActionRow(
+                        items: [
+                          HeroActionItem(
+                            icon: Icons.download_rounded,
+                            label: l.playerDownload,
+                            tooltip: l.collectionDownloadAllLikes,
+                            onTap: rows.isEmpty
+                                ? null
+                                : () => _downloadAll(context, ref, rows),
+                          ),
+                          HeroActionItem(
+                            icon: Icons.shuffle_rounded,
+                            label: l.collectionShuffleAll,
+                            onTap: rows.isEmpty
+                                ? null
+                                : () => _play(
+                                    context,
+                                    ref,
+                                    rows,
+                                    0,
+                                    title: value.overview.title,
+                                    shuffle: true,
+                                  ),
+                          ),
+                          if (value.overview.source == 'yandex')
+                            HeroActionItem(
+                              icon: Icons.share_rounded,
+                              label: l.collectionShare,
+                              onTap: () => _share(context, ref, value.overview),
+                            )
+                          else
+                            HeroActionItem(
+                              icon: Icons.image_outlined,
+                              label: l.playlistCoverChange,
+                              onTap: () => changePlaylistCover(
+                                context,
+                                ref,
+                                widget.playlistId,
+                              ),
+                            ),
+                          HeroActionItem(
+                            icon: Icons.play_arrow_rounded,
+                            label: l.commonPlay,
+                            primary: true,
+                            onTap: rows.isEmpty
+                                ? null
+                                : () => _play(
+                                    context,
+                                    ref,
+                                    rows,
+                                    0,
+                                    title: value.overview.title,
+                                  ),
+                          ),
+                        ],
                       ),
                     ),
+                    const SliverToBoxAdapter(child: SizedBox(height: 6)),
+                    if (rows.isEmpty)
+                      SliverFillRemaining(
+                        hasScrollBody: false,
+                        child: _ExpressiveEmptyView(
+                          icon: Icons.queue_music_rounded,
+                          text: l.playlistEmpty,
+                        ),
+                      )
+                    else
+                      SliverList.builder(
+                        itemCount: rows.length,
+                        itemBuilder: (context, index) => TrackTile(
+                          row: rows[index],
+                          queue: rows,
+                          index: index,
+                          kind: 'playlist',
+                          sourceTitle: value.overview.title,
+                        ),
+                      ),
                     const SliverBottomInset(),
                   ],
                 ),
@@ -923,27 +1330,22 @@ class _PlaylistScreenState extends ConsumerState<PlaylistScreen> {
                     controller: _scroll,
                     revealAt: 300,
                     actions: [
-                      if (value.overview.source == 'yandex')
-                        IconButton(
-                          tooltip: l.collectionShare,
-                          icon: const Icon(Icons.share_rounded),
-                          onPressed: () => _share(context, ref, value.overview),
-                        ),
                       if (rows.isNotEmpty)
                         IconButton(
                           tooltip: l.trackListCopy,
                           icon: const Icon(Icons.content_copy_rounded),
                           onPressed: () => copyTrackList(context, rows),
                         ),
-                      IconButton(
-                        tooltip: l.playlistCoverChange,
-                        icon: const Icon(Icons.image_outlined),
-                        onPressed: () => changePlaylistCover(
-                          context,
-                          ref,
-                          widget.playlistId,
+                      if (value.overview.source == 'yandex')
+                        IconButton(
+                          tooltip: l.playlistCoverChange,
+                          icon: const Icon(Icons.image_outlined),
+                          onPressed: () => changePlaylistCover(
+                            context,
+                            ref,
+                            widget.playlistId,
+                          ),
                         ),
-                      ),
                       if (value.overview.source == 'local')
                         IconButton(
                           tooltip: l.playlistDeleteLocal,
@@ -951,13 +1353,6 @@ class _PlaylistScreenState extends ConsumerState<PlaylistScreen> {
                           onPressed: () =>
                               _deleteLocal(context, ref, value.overview),
                         ),
-                      IconButton(
-                        tooltip: l.collectionDownloadAllLikes,
-                        icon: const Icon(Icons.download_rounded),
-                        onPressed: rows.isEmpty
-                            ? null
-                            : () => _downloadAll(context, ref, rows),
-                      ),
                     ],
                   ),
                 ),
@@ -969,24 +1364,25 @@ class _PlaylistScreenState extends ConsumerState<PlaylistScreen> {
     );
   }
 
-  /// Ветки загрузки/ошибки раньше оставались без шапки: уйти с экрана можно
-  /// было только системным «назад», кнопки на самом экране не было.
-  Widget _statusView(BuildContext context, AppLocalizations l, Widget child) =>
+  Widget _statusView(BuildContext context, Widget sliver) => Stack(
+    fit: StackFit.expand,
+    children: [
       CustomScrollView(
-        slivers: [
-          SliverAppBar(
-            pinned: true,
-            backgroundColor: Theme.of(context).colorScheme.surface,
-            leading: IconButton(
-              tooltip: l.playerBack,
-              icon: const Icon(Icons.arrow_back_rounded),
-              onPressed: () => Navigator.of(context).maybePop(),
-            ),
-          ),
-          SliverFillRemaining(hasScrollBody: false, child: child),
-          const SliverBottomInset(),
-        ],
-      );
+        controller: _scroll,
+        slivers: [sliver, const SliverBottomInset()],
+      ),
+      Positioned(
+        top: 0,
+        left: 0,
+        right: 0,
+        child: GlassTopBar(
+          title: '',
+          controller: _scroll,
+          revealAt: 300,
+        ),
+      ),
+    ],
+  );
 
   Future<void> _play(
     BuildContext context,
@@ -998,18 +1394,23 @@ class _PlaylistScreenState extends ConsumerState<PlaylistScreen> {
   }) async {
     final router = GoRouter.of(context);
     final controller = ref.read(playbackControllerProvider);
-    await controller.playQueue(
-      [for (final row in rows) row.localTrackId],
-      startIndex: shuffle ? shuffleStartIndex(rows.length) : index,
-      sourceHint: {
-        'kind': 'playlist',
-        'playlist': widget.playlistId,
-        'title': title,
-      },
+    unawaited(
+      controller
+          .playQueue(
+            [for (final row in rows) row.localTrackId],
+            startIndex: shuffle ? shuffleStartIndex(rows.length) : index,
+            sourceHint: {
+              'kind': 'playlist',
+              'playlist': widget.playlistId,
+              'title': title,
+            },
+          )
+          .then((_) {
+            if (shuffle) {
+              return controller.setShuffle(PlaybackShuffle.shuffled);
+            }
+          }),
     );
-    if (shuffle) {
-      await controller.setShuffle(PlaybackShuffle.shuffled);
-    }
     openPlayerAfterPlay(router);
   }
 
@@ -1041,24 +1442,15 @@ class _PlaylistScreenState extends ConsumerState<PlaylistScreen> {
     PlaylistOverview overview,
   ) async {
     final l = AppLocalizations.of(context);
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: Text(l.playlistDeleteLocal),
-        content: Text(l.playlistDeleteConfirm(overview.title)),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(dialogContext).pop(false),
-            child: Text(l.commonCancel),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.of(dialogContext).pop(true),
-            child: Text(l.commonDelete),
-          ),
-        ],
-      ),
+    final confirmed = await showExpressiveConfirmDialog(
+      context,
+      icon: Icons.delete_outline_rounded,
+      title: l.playlistDeleteLocal,
+      message: l.playlistDeleteConfirm(overview.title),
+      cancelLabel: l.commonCancel,
+      confirmLabel: l.commonDelete,
     );
-    if (confirmed != true || !context.mounted) return;
+    if (!confirmed || !context.mounted) return;
     final messenger = ScaffoldMessenger.of(context);
     await ref
         .read(appServicesProvider)
@@ -1097,89 +1489,112 @@ class _PlaylistScreenState extends ConsumerState<PlaylistScreen> {
   }
 }
 
-class _PlaylistHero extends StatelessWidget {
-  const _PlaylistHero({required this.title, this.coverUrl});
-
-  final String title;
-  final String? coverUrl;
+class _CollectionDetailSkeleton extends StatelessWidget {
+  const _CollectionDetailSkeleton();
 
   @override
   Widget build(BuildContext context) {
-    // Высота с учётом статус-бара: обложка встаёт под панелью с кнопками,
-    // а не под ней.
-    return SizedBox(
-      height: MediaQuery.paddingOf(context).top + 350,
-      child: Stack(
-        fit: StackFit.expand,
-        children: [
-          // BlurredCover растянут на 1.2 и без клипа вылезает за героя.
-          ClipRect(child: _PlaylistBackdrop(coverUrl: coverUrl)),
-          Positioned(
-            left: 16,
-            right: 16,
-            bottom: 14,
-            child: Text(
-              title,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: Theme.of(context).textTheme.headlineMedium
-                  ?.copyWith(fontWeight: FontWeight.w600),
+    final top = MediaQuery.paddingOf(context).top;
+    return SkeletonPulseScope(
+      child: Padding(
+        padding: EdgeInsets.fromLTRB(16, top + 48, 16, 24),
+        child: Column(
+          children: [
+            const SkeletonBox(
+              width: 200,
+              height: 200,
+              radius: 22,
+              tint: true,
             ),
-          ),
-        ],
+            const SizedBox(height: 18),
+            const SkeletonLine(width: 170, height: 22, tint: true),
+            const SizedBox(height: 8),
+            const SkeletonLine(width: 112, height: 12),
+            const SizedBox(height: 20),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: const [
+                SkeletonBox(width: 54, height: 54, radius: 27),
+                SizedBox(width: 14),
+                SkeletonBox(width: 54, height: 54, radius: 27),
+                SizedBox(width: 14),
+                SkeletonBox(width: 54, height: 54, radius: 27, tint: true),
+              ],
+            ),
+            const SizedBox(height: 22),
+            const SkeletonTrackList(
+              count: 6,
+              padding: EdgeInsets.symmetric(vertical: 6),
+            ),
+          ],
+        ),
       ),
     );
   }
 }
 
-class _PlaylistBackdrop extends StatelessWidget {
-  const _PlaylistBackdrop({this.coverUrl});
+class _PlaylistListSkeleton extends StatelessWidget {
+  const _PlaylistListSkeleton({required this.showFilterBar});
 
-  final String? coverUrl;
+  final bool showFilterBar;
 
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    return Stack(
-      fit: StackFit.expand,
-      children: [
-        BlurredCover(url: coverUrl, opacity: 0.5),
-        DecoratedBox(
-          decoration: BoxDecoration(
-            gradient: LinearGradient(
-              begin: Alignment.topCenter,
-              end: Alignment.bottomCenter,
-              colors: [Colors.transparent, scheme.surface],
-              stops: const [0.62, 1],
+    final outer = Motion.of(context).prefs.corner.radius.clamp(14.0, 22.0);
+    final coverRadius = (outer - 6).clamp(8.0, 16.0);
+    return SkeletonPulseScope(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (showFilterBar)
+            const SelectPillStrip(
+              padding: EdgeInsets.fromLTRB(16, 2, 16, 12),
+              pills: [
+                SkeletonBox(width: 76, height: 40, radius: 20, tint: true),
+                SkeletonBox(width: 132, height: 40, radius: 20),
+                SkeletonBox(width: 132, height: 40, radius: 20),
+                SkeletonBox(width: 102, height: 40, radius: 20),
+              ],
             ),
-          ),
-        ),
-        // Сама обложка — чёткая и поверх затемнения: в списках плейлистов
-        // раньше был только blur, и обложку было не разглядеть.
-        if (coverUrl != null)
-          Positioned(
-            top: MediaQuery.paddingOf(context).top + kToolbarHeight + 8,
-            left: 0,
-            right: 0,
-            child: Center(
-              child: TrackCover(url: coverUrl, size: 200, radius: 22),
+          for (var i = 0; i < 6; i++)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+                decoration: BoxDecoration(
+                  color: expressiveCardColor(scheme),
+                  borderRadius: BorderRadius.circular(outer),
+                ),
+                child: Row(
+                  children: [
+                    SkeletonBox(
+                      width: 58,
+                      height: 58,
+                      radius: coverRadius,
+                      tint: i == 0,
+                    ),
+                    const SizedBox(width: 14),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          SkeletonLine(
+                            width: i.isEven ? 168 : 132,
+                            height: 15,
+                            tint: i == 0,
+                          ),
+                          const SizedBox(height: 6),
+                          const SkeletonLine(width: 82, height: 11),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
             ),
-          ),
-      ],
+        ],
+      ),
     );
   }
-}
-
-class _ErrorBox extends StatelessWidget {
-  const _ErrorBox({required this.text});
-
-  final String text;
-
-  @override
-  Widget build(BuildContext context) => Center(
-    child: Padding(
-      padding: const EdgeInsets.all(28),
-      child: Text(text, textAlign: TextAlign.center),
-    ),
-  );
 }

@@ -17,6 +17,7 @@ class AppSurface extends StatelessWidget {
     this.padding,
     this.shadow = true,
     this.blurSigma,
+    this.border,
   });
 
   final Widget child;
@@ -27,6 +28,7 @@ class AppSurface extends StatelessWidget {
 
   /// null — взять из общих настроек размытия нижней панели.
   final double? blurSigma;
+  final Border? border;
 
   @override
   Widget build(BuildContext context) {
@@ -66,7 +68,16 @@ class AppSurface extends StatelessWidget {
               ]
             : null,
       ),
-      child: surface,
+      child: border == null
+          ? surface
+          : DecoratedBox(
+              position: DecorationPosition.foreground,
+              decoration: BoxDecoration(
+                borderRadius: shape,
+                border: border,
+              ),
+              child: surface,
+            ),
     );
   }
 }

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -81,16 +83,9 @@ class TrackTile extends ConsumerWidget {
     return ListTile(
       onTap: () => _play(context, ref),
       onLongPress: () => _toggleLike(ref),
-      leading: Stack(
-        children: [
-          if (heroTag == null) cover else Hero(tag: heroTag, child: cover),
-          if (isCurrent)
-            Positioned(
-              right: -2,
-              bottom: -2,
-              child: _PlayingDot(color: theme.colorScheme.primary),
-            ),
-        ],
+      leading: PlayingCoverBadge(
+        playing: isCurrent,
+        child: heroTag == null ? cover : Hero(tag: heroTag, child: cover),
       ),
       title: Row(
         children: [
@@ -153,33 +148,42 @@ class TrackTile extends ConsumerWidget {
     );
   }
 
-  Future<void> _play(BuildContext context, WidgetRef ref) async {
-    // Роутер захватываем до await: список перестраивается, и этот элемент
-    // к моменту возврата уже может быть выключен.
+  void _play(BuildContext context, WidgetRef ref) {
+    // Роутер захватываем заранее: список может перестроиться сразу после старта.
     final router = GoRouter.of(context);
-    await ref
-        .read(playbackControllerProvider)
-        .playQueue(
-          [for (final item in queue) item.localTrackId],
-          startIndex: index,
-          sourceHint: {'kind': kind, 'title': ?sourceTitle},
-        );
+    unawaited(
+      ref
+          .read(playbackControllerProvider)
+          .playQueue(
+            [for (final item in queue) item.localTrackId],
+            startIndex: index,
+            sourceHint: {'kind': kind, 'title': ?sourceTitle},
+          ),
+    );
     openPlayerAfterPlay(router);
   }
 
   Future<void> _toggleLike(WidgetRef ref) async {
     final services = ref.read(appServicesProvider);
+    final actions = LibraryActions(services);
     final downloader = ref.read(downloadControllerProvider.notifier);
     final controller = ref.read(playbackControllerProvider);
     final current = await services.db.libraryDao.likeState(row.localTrackId);
     final next = current == 1 ? 0 : 1;
-    await LibraryActions(services).setFeedback(row.localTrackId, next);
+    final previous = await actions.setFeedbackLocal(row.localTrackId, next);
     if (next == 1) {
-      await downloader.trackLiked(row.localTrackId);
+      unawaited(downloader.trackLiked(row.localTrackId));
     }
     await controller.refreshLikedState();
     if (!ref.context.mounted) return;
     ref.invalidate(collectionProvider);
+    unawaited(
+      actions.syncFeedbackRemote(
+        row.localTrackId,
+        next,
+        previous: previous,
+      ),
+    );
   }
 
   static String _sourceLabel(BuildContext context, CollectionRow row) {
@@ -317,8 +321,36 @@ class _DownloadAction extends ConsumerWidget {
   }
 }
 
-class _PlayingDot extends StatelessWidget {
-  const _PlayingDot({required this.color});
+/// Обложка со значком текущего трека поверх правого нижнего угла.
+class PlayingCoverBadge extends StatelessWidget {
+  const PlayingCoverBadge({
+    super.key,
+    required this.playing,
+    required this.child,
+  });
+
+  final bool playing;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    if (!playing) return child;
+    return Stack(
+      clipBehavior: Clip.none,
+      children: [
+        child,
+        Positioned(
+          right: -2,
+          bottom: -2,
+          child: PlayingDot(color: Theme.of(context).colorScheme.primary),
+        ),
+      ],
+    );
+  }
+}
+
+class PlayingDot extends StatelessWidget {
+  const PlayingDot({super.key, required this.color});
 
   final Color color;
 

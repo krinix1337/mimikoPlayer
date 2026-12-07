@@ -159,4 +159,18 @@ void main() {
     );
     expect(restored.eqCustomLevel, 0.0);
   });
+
+  test('устаревшая палитра из сохранения безопасно откатывается на brand', () {
+    final restored = Prefs.fromJson(const {'palette': 'steamRice'});
+    expect(restored.palette, AppPalette.brand);
+  });
+
+  test('lyricsOffsetMs сохраняется, читается и ограничивается +-5000 мс', () {
+    const prefs = Prefs(lyricsOffsetMs: -750);
+    final restored = Prefs.fromJson(prefs.toJson());
+    expect(restored.lyricsOffsetMs, -750);
+    expect(Prefs.fromJson({'lyrics_offset_ms': 9000}).lyricsOffsetMs, 5000);
+    expect(Prefs.fromJson({'lyrics_offset_ms': -9000}).lyricsOffsetMs, -5000);
+    expect(Prefs.fromJson({'lyrics_offset_ms': 'oops'}).lyricsOffsetMs, 0);
+  });
 }

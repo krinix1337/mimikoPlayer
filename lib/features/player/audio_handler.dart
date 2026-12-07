@@ -18,6 +18,7 @@ import '../../core/db/daos/tracks_dao.dart';
 import '../../core/db/daos/queue_dao.dart';
 import '../../core/logging/app_logger.dart';
 import '../../core/sources/cross_source.dart';
+import '../../core/sources/music_source.dart';
 import '../../core/sources/source_dto.dart';
 import '../../core/sources/source_errors.dart';
 import '../../core/sources/source_id.dart';
@@ -197,16 +198,21 @@ class MusicBackgroundAudioHandler extends BaseAudioHandler
     final track = await db.tracksDao.byId(id);
     if (track == null) return null;
     final artists = await db.tracksDao.artistNamesOf(id);
+    final variants = await db.tracksDao.variantsOf(id);
     final feedback = await db.libraryDao.likeState(id);
+    final now = NowPlaying(
+      localTrackId: id,
+      title: track.title.trim().isNotEmpty ? track.title : id,
+      artist: artists.isEmpty ? _localFileLabel : artists.join(', '),
+      coverUrl: track.coverUrl,
+      explicitFlag: track.explicitFlag,
+      variants: [for (final v in variants) v.ref],
+    );
+    final duration = Duration(seconds: track.durationSec);
+    _cacheMeta(id, now, duration);
     return (
-      NowPlaying(
-        localTrackId: id,
-        title: track.title.trim().isNotEmpty ? track.title : id,
-        artist: artists.isEmpty ? _localFileLabel : artists.join(', '),
-        coverUrl: track.coverUrl,
-        explicitFlag: track.explicitFlag,
-      ),
-      Duration(seconds: track.durationSec),
+      now,
+      duration,
       feedback == 1,
       feedback == -1,
     );
@@ -267,6 +273,7 @@ class MusicBackgroundAudioHandler extends BaseAudioHandler
 
   PlayerSnapshot _snapshot = const PlayerSnapshot();
   Map<String, Object?>? _sourceHint;
+  String? _reportedRadioLikeFor;
   int _consecutiveFailures = 0;
   Duration _pendingSeek = Duration.zero;
 
@@ -290,6 +297,65 @@ class MusicBackgroundAudioHandler extends BaseAudioHandler
   bool _sleepAtTrackEnd = false;
   final Map<String, SourceTrack> _crossSourceMatches = {};
   final Set<String> _crossSourceSearched = {};
+  final Map<String, ({NowPlaying now, Duration duration})> _metaCache = {};
+
+  void _cacheMeta(String id, NowPlaying now, Duration duration) {
+    if (_metaCache.length >= 96) {
+      _metaCache.remove(_metaCache.keys.first);
+    }
+    _metaCache[id] = (now: now, duration: duration);
+  }
+
+  /// Мгновенно публикует новую позицию в очереди (и закэшированную карточку
+  /// трека, если она прогрета), чтобы быстрые свайпы не откатывали индекс.
+  void _publishOptimisticCurrent() {
+    final id = _queue.currentId;
+    if (id == null) return;
+    final cached = _metaCache[id];
+    _publish(
+      _snapshot.copyWith(
+        queue: _queue.displayOrder,
+        index: _queue.displayPosition,
+        current: cached?.now,
+        duration: cached?.duration,
+        position: Duration.zero,
+        resolving: true,
+        clearSource: true,
+        clearIssue: true,
+      ),
+    );
+    _emitServiceState();
+    if (cached != null) {
+      mediaItem.add(
+        MediaItem(
+          id: id,
+          title: cached.now.title,
+          artist: cached.now.artist,
+          artUri: cached.now.coverUrl == null
+              ? null
+              : Uri.tryParse(cached.now.coverUrl!),
+          duration: cached.duration,
+        ),
+      );
+    }
+  }
+
+  /// Прогревает метаданные ближайших соседей в памяти без ожидания старта потока.
+  Future<void> _warmNeighbors(int generation) async {
+    final order = _queue.displayOrder;
+    final pos = _queue.displayPosition;
+    if (order.isEmpty || pos < 0) return;
+    final targets = <String>[
+      for (final offset in const [1, 2, 3, 4, -1])
+        if (pos + offset >= 0 && pos + offset < order.length)
+          order[pos + offset],
+    ];
+    for (final id in targets) {
+      if (generation != _generation) return;
+      if (_metaCache.containsKey(id)) continue;
+      await _nowPlayingOf(id);
+    }
+  }
 
   /// Таймер сна: пауза после текущего трека, когда время вышло.
   /// null — выключить. Ставится только на реальное воспроизведение,
@@ -346,7 +412,20 @@ class MusicBackgroundAudioHandler extends BaseAudioHandler
     AppLogger.instance.info(
       'playQueue x${localTrackIds.length} idx=$startIndex hint=$sourceHint',
     );
+    final started = startIndex >= 0 && startIndex < localTrackIds.length
+        ? localTrackIds[startIndex]
+        : null;
+    final sameTrack =
+        started != null &&
+        started == _snapshot.current?.localTrackId &&
+        _player.processingState != ProcessingState.idle;
+    // Трек, который играл до нового списка, тоже прослушан: отчитываемся ДО
+    // перезаписи [_sourceHint], иначе пропуск из «Любимого» уходит в волну.
+    if (!sameTrack && _snapshot.current != null) {
+      _reportCurrent(PlaybackEventType.skip);
+    }
     _sourceHint = sourceHint;
+    _reportedRadioLikeFor = null;
     _publish(
       _snapshot.copyWith(
         sourceKind: '${sourceHint?['kind'] ?? ''}',
@@ -354,15 +433,15 @@ class MusicBackgroundAudioHandler extends BaseAudioHandler
         isRadio: sourceHint?['kind'] == 'radio',
       ),
     );
-    // Тот же трек, который уже стоит в плеере: очередь переставляем под него,
-    // а позицию не трогаем. Иначе повторный тап по строке сбрасывает минуту
-    // прослушанного в ноль.
-    final started = startIndex >= 0 && startIndex < localTrackIds.length
-        ? localTrackIds[startIndex]
-        : null;
-    if (started != null &&
-        started == _snapshot.current?.localTrackId &&
-        _player.processingState != ProcessingState.idle) {
+    if (sourceHint?['kind'] == 'radio') {
+      final station = sourceHint?['station']?.toString() ?? '';
+      if (station.isNotEmpty && !station.startsWith('playlist:')) {
+        _enqueueReport(
+          () => _services.yandex?.reportRadioStarted(station) ?? Future.value(),
+        );
+      }
+    }
+    if (sameTrack) {
       _queue.setQueue(localTrackIds, startIndex: startIndex);
       _publish(
         _snapshot.copyWith(
@@ -374,13 +453,11 @@ class MusicBackgroundAudioHandler extends BaseAudioHandler
       return;
     }
 
-    // Трек, который играл до нового списка, тоже прослушан: без отчёта он
-    // пропадал из истории, статистики и рекомендаций.
-    if (_snapshot.current != null) _reportCurrent(PlaybackEventType.skip);
     _pendingSeek = Duration.zero;
     _queue.setQueue(localTrackIds, startIndex: startIndex);
     _consecutiveFailures = 0;
     _generation++;
+    _publishOptimisticCurrent();
     await _playCurrent();
   }
 
@@ -448,12 +525,25 @@ class MusicBackgroundAudioHandler extends BaseAudioHandler
   Future<void> refreshLikedState() async {
     final localTrackId = _queue.currentId;
     if (localTrackId == null) return;
+    final wasLiked = _snapshot.liked;
     final feedback = await _services.db.libraryDao.likeState(localTrackId);
     final liked = feedback == 1;
     final disliked = feedback == -1;
     if (_snapshot.liked != liked || _snapshot.disliked != disliked) {
       _publish(_snapshot.copyWith(liked: liked, disliked: disliked));
       _emitServiceState();
+    }
+    if (!wasLiked &&
+        liked &&
+        _isRadio &&
+        _reportedRadioLikeFor != localTrackId) {
+      _reportedRadioLikeFor = localTrackId;
+      final used = _snapshot.usedSource ?? SourceId.yandex;
+      final played = _listened.elapsed;
+      _enqueueReport(() async {
+        final variants = await _services.db.tracksDao.variantsOf(localTrackId);
+        await _reportEvent(variants, used, PlaybackEventType.like, played);
+      });
     }
   }
 
@@ -469,6 +559,7 @@ class MusicBackgroundAudioHandler extends BaseAudioHandler
     }
     _pendingSeek = Duration.zero;
     _generation++;
+    _publishOptimisticCurrent();
     await _playCurrent();
   }
 
@@ -476,7 +567,7 @@ class MusicBackgroundAudioHandler extends BaseAudioHandler
   Future<void> dropCurrent() async {
     final position = _queue.displayPosition;
     if (position < 0) return;
-    _reportCurrent(PlaybackEventType.skip);
+    _reportCurrent(PlaybackEventType.dislike);
     final next = await _nextTrack();
     // Дизлайкнутый трек уходит из очереди в любом случае; позиция
     // следующего сдвигается сама, если он стоял ниже.
@@ -487,6 +578,7 @@ class MusicBackgroundAudioHandler extends BaseAudioHandler
     }
     _pendingSeek = Duration.zero;
     _generation++;
+    _publishOptimisticCurrent();
     await _playCurrent();
   }
 
@@ -541,6 +633,7 @@ class MusicBackgroundAudioHandler extends BaseAudioHandler
     _wantPlaying = true;
     _pendingSeek = Duration.zero;
     _generation++;
+    _publishOptimisticCurrent();
     await _playCurrent();
   }
 
@@ -557,6 +650,7 @@ class MusicBackgroundAudioHandler extends BaseAudioHandler
     _wantPlaying = true;
     _pendingSeek = Duration.zero;
     _generation++;
+    _publishOptimisticCurrent();
     await _playCurrent();
   }
 
@@ -602,6 +696,8 @@ class MusicBackgroundAudioHandler extends BaseAudioHandler
     await _player.stop();
     await _setVolume(1);
     if (report) _reportCurrent(PlaybackEventType.skip);
+    _sourceHint = null;
+    _reportedRadioLikeFor = null;
     mediaItem.add(null);
     _publish(
       _snapshot.copyWith(
@@ -612,6 +708,7 @@ class MusicBackgroundAudioHandler extends BaseAudioHandler
         clearCurrent: true,
         sourceKind: '',
         sourceTitle: '',
+        isRadio: false,
         clearSleep: true,
       ),
     );
@@ -740,7 +837,8 @@ class MusicBackgroundAudioHandler extends BaseAudioHandler
       _ => null,
     };
     if (next == null) return null;
-    await actions.setFeedback(localTrackId, next);
+    final previous = await actions.setFeedbackLocal(localTrackId, next);
+    unawaited(actions.syncFeedbackRemote(localTrackId, next, previous: previous));
     if (next == -1) {
       // Дизлайк из уведомления работает так же, как в плеере: трек уходит.
       await dropCurrent();
@@ -1168,6 +1266,7 @@ class MusicBackgroundAudioHandler extends BaseAudioHandler
     final db = _services.db;
     final track = await db.tracksDao.byId(localTrackId);
     final artists = await db.tracksDao.artistNamesOf(localTrackId);
+    final variants = await db.tracksDao.variantsOf(localTrackId);
     final title = track?.title.trim().isNotEmpty == true
         ? track!.title
         : localTrackId;
@@ -1199,16 +1298,22 @@ class MusicBackgroundAudioHandler extends BaseAudioHandler
       ),
     );
 
+    final currentNow = NowPlaying(
+      localTrackId: localTrackId,
+      title: title,
+      artist: artist,
+      coverUrl: coverUrl,
+      explicitFlag: track?.explicitFlag ?? false,
+      isAi: isAi,
+      variants: [for (final v in variants) v.ref],
+    );
+    final currentDuration = Duration(seconds: track?.durationSec ?? 0);
+    _cacheMeta(localTrackId, currentNow, currentDuration);
+    unawaited(_warmNeighbors(generation));
+
     _publish(
       _snapshot.copyWith(
-        current: NowPlaying(
-          localTrackId: localTrackId,
-          title: title,
-          artist: artist,
-          coverUrl: coverUrl,
-          explicitFlag: track?.explicitFlag ?? false,
-          isAi: isAi,
-        ),
+        current: currentNow,
         queue: _queue.displayOrder,
         index: _queue.displayPosition,
         resolving: true,
@@ -1216,7 +1321,7 @@ class MusicBackgroundAudioHandler extends BaseAudioHandler
         // Источник прошлого трека не должен попасть в отчёт об этом:
         // без сброса несыгравший трек писался в историю как «пропуск».
         clearSource: true,
-        duration: Duration(seconds: track?.durationSec ?? 0),
+        duration: currentDuration,
         liked: liked,
         disliked: disliked,
         clearIssue: true,
@@ -1224,7 +1329,6 @@ class MusicBackgroundAudioHandler extends BaseAudioHandler
     );
 
     _currentFade = await db.tracksDao.fadePointsOf(localTrackId);
-    final variants = await db.tracksDao.variantsOf(localTrackId);
     final result = await _services.resolver.resolve(
       localTrackId: localTrackId,
       variants: variants,
@@ -1523,28 +1627,97 @@ class MusicBackgroundAudioHandler extends BaseAudioHandler
     await _refillRadio();
   }
 
-  /// Докачка волны «SoundCloud»: похожие на последние треки SoundCloud в
-  /// очереди. Пустой список — пусть волна докачается Яндексом, но не встанет.
+  /// Докачка волны «SoundCloud»: учится на истории (награждаем лайки и
+  /// дослушивания >= 70% / >= 60 с, отбрасываем дизлайки и быстрые ручные
+  /// пропуски) и исключает недавно слышанное по ключам песен.
   Future<List<SourceTrack>> _soundCloudRefill() async {
     final source = _services.registry.byId(SourceId.soundcloud);
     if (source is! SoundCloudSource) return const [];
+    final db = _services.db;
     final order = _queue.displayOrder;
-    final seeds = <String>[];
-    for (var i = order.length - 1; i >= 0 && seeds.length < 3; i--) {
-      if (order.length - i > 10) break;
-      final variants = await _services.db.tracksDao.variantsOf(order[i]);
-      for (final variant in variants) {
-        if (variant.ref.source == SourceId.soundcloud) {
-          seeds.add(variant.ref.remoteId);
-          break;
+    final tail = order.reversed.take(12).toList();
+    final signals = await db.historyDao.recentWaveSignals(limit: 50);
+
+    final candidateIds = {
+      ...tail,
+      for (final s in signals) s.localTrackId,
+    }.toList();
+    final liked = await db.libraryDao.likedAmong(candidateIds);
+    final disliked = await db.libraryDao.dislikedAmong(candidateIds);
+    final scRemote = await db.tracksDao.remoteIdsOf(
+      candidateIds,
+      SourceId.soundcloud,
+    );
+    final durations = <String, int>{
+      for (final t in await db.tracksDao.byIdList(candidateIds))
+        t.id: t.durationSec,
+    };
+
+    final quickSkips = <String>{};
+    final scores = <String, int>{};
+    for (final s in signals) {
+      final isQuickSkip = s.skipReason == 'manual' && s.playedMs < 20000;
+      if (isQuickSkip) {
+        quickSkips.add(s.localTrackId);
+        scores[s.localTrackId] = (scores[s.localTrackId] ?? 0) - 4;
+        continue;
+      }
+      final durMs = (durations[s.localTrackId] ?? 0) * 1000;
+      final mostlyListened =
+          s.completed ||
+          s.playedMs >= 60000 ||
+          (durMs > 0 && s.playedMs >= (durMs * 0.7).round());
+      if (mostlyListened) {
+        scores[s.localTrackId] = (scores[s.localTrackId] ?? 0) + 2;
+      }
+    }
+    for (final id in liked) {
+      scores[id] = (scores[id] ?? 0) + 3;
+    }
+
+    final ranked = <({String remoteId, int score})>[];
+    final usedRemote = <String>{};
+    for (final id in [...signals.map((s) => s.localTrackId), ...tail]) {
+      if (disliked.contains(id) || quickSkips.contains(id)) continue;
+      final remoteId = scRemote[id];
+      if (remoteId == null || !usedRemote.add(remoteId)) continue;
+      final score = scores[id] ?? (tail.contains(id) ? 1 : 0);
+      if (score <= 0) continue;
+      ranked.add((remoteId: remoteId, score: score));
+    }
+    ranked.sort((a, b) => b.score.compareTo(a.score));
+    final seeds = [for (final item in ranked.take(4)) item.remoteId];
+
+    // Если позитивных SC-треков мало, добираем затравку по артистам из конца очереди.
+    if (seeds.length < 2 && tail.isNotEmpty) {
+      final tailArtists = await db.tracksDao.artistNamesForTracks(tail);
+      final triedArtists = <String>{};
+      for (final id in tail) {
+        if (disliked.contains(id) || quickSkips.contains(id)) continue;
+        final artist = tailArtists[id]?.firstOrNull?.trim() ?? '';
+        if (artist.isEmpty || !triedArtists.add(artist.toLowerCase())) continue;
+        final resolved = await source.seedFor(artist);
+        if (resolved != null && !seeds.contains(resolved)) {
+          seeds.add(resolved);
+          if (seeds.length >= 3) break;
         }
       }
     }
+    if (seeds.isEmpty) return const [];
+
+    final recentIds = await db.historyDao.recentlyHeardIds(
+      limit: 120,
+      minPlayedMs: 10000,
+    );
+    final excludeIds = {
+      ...order.skip(order.length > 60 ? order.length - 60 : 0),
+      ...recentIds.take(60),
+    }.toList();
+    final excludeTracks = await db.tracksDao.byIdList(excludeIds);
+    final excludeArtists = await db.tracksDao.artistNamesForTracks(excludeIds);
     final queued = <String>{};
-    for (final id in order.skip(order.length > 60 ? order.length - 60 : 0)) {
-      final track = await _services.db.tracksDao.byId(id);
-      if (track == null) continue;
-      final artists = await _services.db.tracksDao.artistNamesOf(id);
+    for (final track in excludeTracks) {
+      final artists = excludeArtists[track.id] ?? const <String>[];
       queued.addAll(SoundCloudSource.songKeys(track.title, artists));
     }
     final tracks = await source.radio(
@@ -1553,7 +1726,8 @@ class MusicBackgroundAudioHandler extends BaseAudioHandler
       excludeSongs: queued,
     );
     AppLogger.instance.info(
-      'волна SoundCloud докачала ${tracks.length} от ${seeds.length} затравок',
+      'волна SoundCloud докачала ${tracks.length} от ${seeds.length} затравок '
+      '(exclude=${queued.length})',
     );
     return tracks;
   }
@@ -1588,6 +1762,7 @@ class MusicBackgroundAudioHandler extends BaseAudioHandler
       final fromSoundCloud = soundCloud
           ? await _soundCloudRefill()
           : const <SourceTrack>[];
+      final tailIds = await _lastYandexTrackIds();
       final fetched = fromSoundCloud.isNotEmpty
           ? fromSoundCloud
           : station.startsWith('playlist:')
@@ -1596,9 +1771,10 @@ class MusicBackgroundAudioHandler extends BaseAudioHandler
             )..shuffle())
           : await source.station.waveMany(
               station: station,
-              batches: 5,
-              target: 25,
-              queue: await _lastYandexTrackId(),
+              batches: 3,
+              target: 20,
+              queue: tailIds.isEmpty ? null : tailIds.last,
+              queueSeed: tailIds,
             );
       if (_services.hideAiTracks) {
         // Волна может стартовать раньше, чем фоновая загрузка списка.
@@ -1613,9 +1789,21 @@ class MusicBackgroundAudioHandler extends BaseAudioHandler
       if (tracks.isEmpty) return false;
       final ids = await _services.db.tracksDao.ingestAll(tracks);
       final disliked = await _services.db.libraryDao.dislikedAmong(ids);
+      final cachedDiversity = source.station.cachedSettings?.diversity;
+      final allowCollection =
+          station == 'playlist:1731735008:1002' ||
+          (cachedDiversity != null
+              ? cachedDiversity == 'favorite'
+              : _sourceHint?['allowCollection'] == true);
+      final downloaded = allowCollection
+          ? const <String>{}
+          : await _services.db.streamsDao.downloadedTrackIds(among: ids);
+      final collection = allowCollection
+          ? const <String>{}
+          : await _services.db.libraryDao.inCollectionAmong(ids);
       final recent = await _services.db.historyDao.recentlyHeardIds(
-        limit: 400,
-        minPlayedMs: 3000,
+        limit: 500,
+        minPlayedMs: 10000,
       );
       // Уже стоящие в очереди треки исключаем сразу, чтобы minFresh не
       // расходовался на дубли, которые всё равно отбросит appendBatch.
@@ -1624,7 +1812,14 @@ class MusicBackgroundAudioHandler extends BaseAudioHandler
         ids: ids,
         recent: recent,
         disliked: {...disliked, ..._queue.items},
-        minFresh: 12,
+        downloaded: downloaded,
+        collection: collection,
+        minFresh: 6,
+        allowCollectionFallback: allowCollection,
+      );
+      AppLogger.instance.info(
+        'докачка волны $station: добавлено=${picked.length}/${tracks.length} '
+        '(collection=${collection.length} downloaded=${downloaded.length})',
       );
       final playableIds = [for (final i in picked) ids[i]];
       if (!_queue.appendBatch(playableIds, moveToFirstNew: false)) {
@@ -1646,17 +1841,21 @@ class MusicBackgroundAudioHandler extends BaseAudioHandler
     }
   }
 
-  /// Последний трек Яндекса в очереди: ротор строит продолжение от него.
-  /// С постоянным `queue=1` он отдавал похожие пачки, и песни повторялись.
-  Future<String?> _lastYandexTrackId() async {
+  /// Хвост Яндекса в текущей очереди: сессия ротора получает контекст без
+  /// зацикливания на одном треке.
+  Future<List<String>> _lastYandexTrackIds() async {
     final order = _queue.displayOrder;
+    final ids = <String>[];
     for (var i = order.length - 1; i >= 0 && i >= order.length - 5; i--) {
       final variants = await _services.db.tracksDao.variantsOf(order[i]);
       for (final variant in variants) {
-        if (variant.ref.source == SourceId.yandex) return variant.ref.remoteId;
+        if (variant.ref.source == SourceId.yandex) {
+          ids.add(variant.ref.remoteId);
+          break;
+        }
       }
     }
-    return null;
+    return ids.reversed.toList();
   }
 
   /// Отчёты о прослушанном идут в фоне и строго по очереди. Раньше каждый
@@ -1701,7 +1900,11 @@ class MusicBackgroundAudioHandler extends BaseAudioHandler
         quality: quality,
         played: played,
         completed: type == PlaybackEventType.trackFinished,
-        skipReason: type == PlaybackEventType.skip ? 'manual' : null,
+        skipReason:
+            (type == PlaybackEventType.skip ||
+                type == PlaybackEventType.dislike)
+            ? 'manual'
+            : null,
         inStats: inStats,
       );
       final variants = await _services.db.tracksDao.variantsOf(localTrackId);
@@ -1715,15 +1918,34 @@ class MusicBackgroundAudioHandler extends BaseAudioHandler
     PlaybackEventType type,
     Duration played,
   ) async {
-    final source = _services.registry.byId(usedSource);
-    final variant = variants
+    var source = _services.registry.byId(usedSource);
+    var variant = variants
         .where((v) => v.ref.source == usedSource)
         .firstOrNull;
     if (source == null ||
         variant == null ||
         !source.capabilities.canReportPlay) {
-      return;
+      // Скачанный файл играет через LocalSource (canReportPlay == false):
+      // шлём событие в удалённый источник (Яндекс в приоритете), чтобы волна
+      // продолжала учиться и на скачанных треках.
+      final ordered = [
+        ...variants.where((v) => v.ref.source == SourceId.yandex),
+        ...variants.where((v) => v.ref.source != SourceId.yandex),
+      ];
+      SourceTrack? fallbackVariant;
+      MusicSource? fallbackSource;
+      for (final candidate in ordered) {
+        final s = _services.registry.byId(candidate.ref.source);
+        if (s != null && s.capabilities.canReportPlay) {
+          fallbackVariant = candidate;
+          fallbackSource = s;
+          break;
+        }
+      }
+      source = fallbackSource;
+      variant = fallbackVariant;
     }
+    if (source == null || variant == null) return;
     try {
       await source.reportPlaybackEvent(
         variant,
@@ -2038,14 +2260,8 @@ class MusicBackgroundAudioHandler extends BaseAudioHandler
           MediaControl.skipToPrevious,
           if (stopped || !playing) MediaControl.play else MediaControl.pause,
           MediaControl.skipToNext,
-          if (!stopped)
-            MediaControl.custom(
-              name: 'like',
-              label: _english ? 'Like' : 'Нравится',
-              androidIcon: _snapshot.liked
-                  ? 'drawable/ic_like_filled'
-                  : 'drawable/ic_like',
-            ),
+          // На Android 13+ первый custom action встаёт слева от transport-кнопок,
+          // второй — справа: «Не нравится» слева, «Нравится» справа, как в плеере.
           if (!stopped)
             MediaControl.custom(
               name: 'dislike',
@@ -2054,7 +2270,16 @@ class MusicBackgroundAudioHandler extends BaseAudioHandler
                   ? 'drawable/ic_dislike_filled'
                   : 'drawable/ic_dislike',
             ),
+          if (!stopped)
+            MediaControl.custom(
+              name: 'like',
+              label: _english ? 'Like' : 'Нравится',
+              androidIcon: _snapshot.liked
+                  ? 'drawable/ic_like_filled'
+                  : 'drawable/ic_like',
+            ),
         ],
+        androidCompactActionIndices: const [0, 1, 2],
         systemActions: const {
           MediaAction.seek,
           MediaAction.seekForward,

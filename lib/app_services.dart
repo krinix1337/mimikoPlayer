@@ -7,6 +7,8 @@ import 'core/content/ai_filter.dart';
 import 'core/content/artist_blocklist.dart';
 import 'core/content/censor_base.dart';
 import 'core/content/remix_filter.dart';
+import 'core/logging/app_logger.dart';
+import 'core/prefs/prefs.dart';
 import 'core/prefs/prefs_store.dart';
 import 'core/sources/registry.dart';
 import 'core/sources/stream_resolver.dart';
@@ -88,11 +90,55 @@ class AppServices {
 
   static AppServices? _instance;
 
+  /// Колбэк, если чтение настроек при старте превысило 900 мс и дочиталось
+  /// уже после первого кадра.
+  static void Function(Prefs prefs)? onLateStartupPrefs;
+
   static AppServices ensure() => _instance ??= AppServices._();
 
-  Future<void> applyPreferences() async {
-    registry.setPlaybackPriority(await db.settingsDao.playbackPriority());
-    final prefs = await loadPrefs(db);
+  /// Быстрое чтение только пользовательских настроек до первого кадра,
+  /// чтобы не задерживать `runApp` тяжёлыми таблицами и очисткой кэша.
+  Future<Prefs> readFastStartupPrefs() async {
+    var prefs = const Prefs();
+    try {
+      prefs = await loadPrefs(db);
+    } on Object catch (error) {
+      AppLogger.instance.warn('старт: настройки не прочитаны из БД: $error');
+    }
+    _applyPrefsFields(prefs);
+    return prefs;
+  }
+
+  /// Дочитывает приоритет источников, блоклист и кэш цензуры после первого кадра.
+  Future<void> warmupAfterFirstFrame(Prefs prefs) async {
+    try {
+      registry.setPlaybackPriority(await db.settingsDao.playbackPriority());
+    } on Object catch (error) {
+      AppLogger.instance.warn('старт: приоритет источников не загружен: $error');
+    }
+    try {
+      await ArtistBlocklist.instance.load(db);
+    } on Object catch (error) {
+      AppLogger.instance.warn('старт: список исключений не загружен: $error');
+    }
+    if (prefs.hideAiTracks) {
+      unawaited(AiFilter.instance.ensureLoaded());
+    }
+    if (prefs.censorBypass) {
+      try {
+        final marker = await db.settingsDao.value('censor_cache_v2');
+        if (marker == null) {
+          await db.streamsDao.clearResolutions();
+          await db.settingsDao.setValue('censor_cache_v2', '1');
+        }
+      } on Object catch (error) {
+        AppLogger.instance.warn('старт: сброс кэша цензуры не удался: $error');
+      }
+      unawaited(CensorBase.instance.ensureLoaded());
+    }
+  }
+
+  void _applyPrefsFields(Prefs prefs) {
     defaultQuality = Quality.fromWire(prefs.quality);
     fadeEnabled = prefs.fade;
     crossfadeSeconds = prefs.crossfadeSeconds;
@@ -106,7 +152,32 @@ class AppServices {
     eqCustomLevel = prefs.eqCustomLevel;
     onEqualizerChanged?.call();
     CensorBase.instance.enabled = prefs.censorBypass;
-    await ArtistBlocklist.instance.load(db);
+  }
+
+  /// Читает настройки из БД и применяет их к сервисам. Ошибки БД не должны
+  /// ронять старт приложения — в этом случае возвращаются настройки по умолчанию.
+  Future<Prefs> applyPreferences() async {
+    try {
+      registry.setPlaybackPriority(await db.settingsDao.playbackPriority());
+    } on Object catch (error) {
+      AppLogger.instance.warn('старт: приоритет источников не загружен: $error');
+    }
+
+    var prefs = const Prefs();
+    try {
+      prefs = await loadPrefs(db);
+    } on Object catch (error) {
+      AppLogger.instance.warn('старт: настройки не прочитаны из БД: $error');
+    }
+
+    _applyPrefsFields(prefs);
+
+    try {
+      await ArtistBlocklist.instance.load(db);
+    } on Object catch (error) {
+      AppLogger.instance.warn('старт: список исключений не загружен: $error');
+    }
+
     if (hideAiTracks) {
       // Список большой и ходит в сеть; грузим после первого кадра.
       unawaited(AiFilter.instance.ensureLoaded());
@@ -115,18 +186,32 @@ class AppServices {
       // Один раз после обновления сбрасываем старые ссылки: в них мог быть
       // заголовок, из-за которого just_audio шёл через запрещённый локальный
       // HTTP-прокси.
-      final marker = await db.settingsDao.value('censor_cache_v2');
-      if (marker == null) {
-        await db.streamsDao.clearResolutions();
-        await db.settingsDao.setValue('censor_cache_v2', '1');
+      try {
+        final marker = await db.settingsDao.value('censor_cache_v2');
+        if (marker == null) {
+          await db.streamsDao.clearResolutions();
+          await db.settingsDao.setValue('censor_cache_v2', '1');
+        }
+      } on Object catch (error) {
+        AppLogger.instance.warn('старт: сброс кэша цензуры не удался: $error');
       }
       unawaited(CensorBase.instance.ensureLoaded());
     }
+    return prefs;
   }
 
   /// Восстановление аккаунта ходит в сеть, поэтому запускается уже после
   /// первого кадра: на холодном старте этот запрос добавлял секунды к запуску.
-  Future<void> restoreAccount() async => yandexAuth?.restore();
+  Future<void> restoreAccount() async {
+    try {
+      await yandexAuth?.restore();
+      AppLogger.instance.info(
+        'аккаунт: восстановление завершено (yandexReady=${yandexAuth?.state.isReady})',
+      );
+    } on Object catch (error) {
+      AppLogger.instance.warn('аккаунт: ошибка восстановления: $error');
+    }
+  }
 
   Future<void> dispose() async {
     await registry.dispose();

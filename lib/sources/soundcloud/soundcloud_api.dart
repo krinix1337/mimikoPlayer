@@ -43,7 +43,7 @@ class SoundCloudApi {
   /// Публичный ключ веб-плеера на случай, если сайт SoundCloud не открывается
   /// (DPI сбрасывает TLS, а api-v2 при этом доступен). Ключ может устареть:
   /// тогда динамическая добыча с сайта найдёт новый. Проверяется запросом.
-  static const _fallbackClientId = '3GKD969NJWD1eB6gvQJN0GnueYbcWszv';
+  static const _fallbackClientId = 'EIaYzZALUWVfppZ7Y5MXb70vtNM4b2D3';
 
   final Dio _dio;
   String? _clientId;

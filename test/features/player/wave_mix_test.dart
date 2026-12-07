@@ -66,5 +66,70 @@ void main() {
       );
       expect(picked, [2, 0, 1]);
     });
+
+    test('скачанные и треки из коллекции не попадают в волну, пока хватает новых', () {
+      final tracks = [
+        _track('1', 'a'),
+        _track('2', 'b'),
+        _track('3', 'c'),
+        _track('4', 'd'),
+      ];
+      final picked = pickWaveIndexes(
+        tracks: tracks,
+        ids: const ['t1', 't2', 't3', 't4'],
+        recent: const {},
+        downloaded: const {'t1'},
+        collection: const {'t4'},
+        minFresh: 2,
+      );
+      expect(picked, [1, 2]);
+    });
+
+    test('коллекция добирается перед недавними только при дефиците новых треков', () {
+      final tracks = [
+        _track('1', 'a'),
+        _track('2', 'b'),
+        _track('3', 'c'),
+        _track('4', 'd'),
+      ];
+      final picked = pickWaveIndexes(
+        tracks: tracks,
+        ids: const ['t1', 't2', 't3', 't4'],
+        recent: const {'t3'},
+        downloaded: const {'t1'},
+        collection: const {'t4'},
+        minFresh: 3,
+      );
+      expect(picked, [1, 0, 3]);
+    });
+
+    test('allowCollectionFallback=false не подмешивает треки из коллекции при наличии новых', () {
+      final tracks = [
+        _track('1', 'a'),
+        _track('2', 'b'),
+        _track('3', 'c'),
+      ];
+      final picked = pickWaveIndexes(
+        tracks: tracks,
+        ids: const ['t1', 't2', 't3'],
+        recent: const {},
+        downloaded: const {'t1'},
+        collection: const {'t2'},
+        minFresh: 6,
+        allowCollectionFallback: false,
+      );
+      expect(picked, [2]);
+
+      final onlyCollection = pickWaveIndexes(
+        tracks: tracks,
+        ids: const ['t1', 't2', 't3'],
+        recent: const {},
+        downloaded: const {'t1'},
+        collection: const {'t2', 't3'},
+        minFresh: 6,
+        allowCollectionFallback: false,
+      );
+      expect(onlyCollection, [0, 1, 2]);
+    });
   });
 }

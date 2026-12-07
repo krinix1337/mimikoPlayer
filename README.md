@@ -7,10 +7,10 @@
 
 <br>
 
-<a href="https://github.com/krinix1337/mimikoPlayer/releases/latest"><img alt="Версия 1.4.3" src="https://img.shields.io/badge/версия-1.4.3-D8F544?style=for-the-badge&labelColor=1C1B1F"></a>
+<a href="https://github.com/krinix1337/mimikoPlayer/releases/latest"><img alt="Версия 1.5.0" src="https://img.shields.io/badge/версия-1.5.0-D8F544?style=for-the-badge&labelColor=1C1B1F"></a>
 <img alt="Android 8.0+" src="https://img.shields.io/badge/Android-8.0%2B-3DDC84?style=for-the-badge&logo=android&logoColor=white&labelColor=1C1B1F">
 <a href="https://flutter.dev"><img alt="Flutter 3.47" src="https://img.shields.io/badge/Flutter-3.47-02569B?style=for-the-badge&logo=flutter&logoColor=white&labelColor=1C1B1F"></a>
-<img alt="296 тестов" src="https://img.shields.io/badge/тесты-296-22C7A9?style=for-the-badge&labelColor=1C1B1F">
+<img alt="346 тестов" src="https://img.shields.io/badge/тесты-346-22C7A9?style=for-the-badge&labelColor=1C1B1F">
 <img alt="Лицензия MIT" src="https://img.shields.io/badge/лицензия-MIT-A78BFA?style=for-the-badge&labelColor=1C1B1F">
 
 <h3>Яндекс Музыка, SoundCloud и свои файлы — в одном плеере</h3>
@@ -52,10 +52,10 @@
     <td width="50%" valign="top">
 
 ### 🎧 Плеер
+- Капсульный мини-плеер со свайпом треков и прогрессом
 - Фоновое воспроизведение, уведомление и экран блокировки
-- Очередь переживает перезапуск, повтор и перемешивание тоже
-- Эквалайзер: 8 пресетов и своя 10-полосная кривая
-- Таймер сна — пауза в конце текущего трека
+- Переход к альбому и артисту по нажатию, кнопка «Поделиться»
+- Очередь переживает перезапуск, эквалайзер и таймер сна
 
 </td>
   </tr>
@@ -63,19 +63,18 @@
     <td valign="top">
 
 ### 📚 Коллекция
-- Любимое, плейлисты, артисты, недавние, файлы
-- Свои плейлисты с синхронизацией в Яндекс
-- Офлайн: очередь загрузок, докачка, лимит места
-- Автозагрузка лайков по Wi-Fi
+- Любимое, плейлисты с фильтрами, альбомы, артисты, файлы
+- Импорт по ссылке (Spotify, SoundCloud, Яндекс) и синхронизация
+- Офлайн: очередь загрузок, докачка, лимит места, автозагрузка по Wi-Fi
 - Статистика прослушиваний: время, график, топы
 
 </td>
     <td valign="top">
 
 ### 🎤 Караоке
-- Синхронный текст из LRCLIB, Musixmatch и NetEase, запасной — из Яндекса
-- Плавная подсветка строки, перемотка тапом
-- Размер текста и приглушение остальных строк
+- Текст прямо внутри обложки плеера и на весь экран
+- Синхронный текст из LRCLIB, Musixmatch, NetEase и Яндекса
+- Живое превью, стили подсветки, интервалы и сдвиг `±0.25 с`
 
 </td>
   </tr>
@@ -83,9 +82,9 @@
     <td valign="top">
 
 ### 🎨 Оформление
+- Material 3 Expressive, фигурные бейджи и скелетоны загрузки
 - Светлая, тёмная, Material You, монохром, AMOLED
-- 10 акцентов и 10 значков лаунчера
-- Адаптивное стекло и размытие обложек
+- 10 акцентов, 10 значков лаунчера и режим «Лёгкая графика»
 - Русский и английский интерфейс
 
 </td>
@@ -124,7 +123,7 @@
 
 ## 📦 Установка
 
-1. Скачайте `mimikoPlayer-1.4.3.apk` со страницы **[Releases](https://github.com/krinix1337/mimikoPlayer/releases/latest)**.
+1. Скачайте `mimikoPlayer-1.5.0.apk` со страницы **[Releases](https://github.com/krinix1337/mimikoPlayer/releases/latest)**.
 2. Откройте файл и разрешите установку из этого источника.
 3. Войдите в Яндекс в разделе **Настройки → Аккаунт и сервисы**. SoundCloud и локальные файлы работают без входа.
 

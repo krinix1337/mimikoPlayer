@@ -336,6 +336,32 @@ class TracksDao {
         .toList();
   }
 
+  /// Пакетное получение имён исполнителей для списка локальных треков.
+  Future<Map<String, List<String>>> artistNamesForTracks(
+    List<String> trackIds,
+  ) async {
+    if (trackIds.isEmpty) return const {};
+    final out = <String, List<String>>{};
+    for (var i = 0; i < trackIds.length; i += 500) {
+      final chunk = trackIds.sublist(i, (i + 500).clamp(0, trackIds.length));
+      final query =
+          _db.select(_db.trackArtists).join([
+              innerJoin(
+                _db.artists,
+                _db.artists.id.equalsExp(_db.trackArtists.artistId),
+              ),
+            ])
+            ..where(_db.trackArtists.trackId.isIn(chunk))
+            ..orderBy([OrderingTerm.asc(_db.trackArtists.position)]);
+      for (final row in await query.get()) {
+        final trackId = row.readTable(_db.trackArtists).trackId;
+        final name = row.readTable(_db.artists).name;
+        out.putIfAbsent(trackId, () => []).add(name);
+      }
+    }
+    return out;
+  }
+
   /// Локальная строка для удалённого трека, если он уже сводился.
   /// Нужна спискам поиска/чарта, чтобы показать «скачано» ещё до ingest.
   Future<String?> localIdForRemote(RemoteTrackRef ref) async {
@@ -347,6 +373,31 @@ class TracksDao {
             ))
             .getSingleOrNull();
     return mapping?.localTrackId;
+  }
+
+  /// Пакетный поиск удалённых id указанного источника по локальным id треков.
+  Future<Map<String, String>> remoteIdsOf(
+    List<String> localTrackIds,
+    SourceId source,
+  ) async {
+    if (localTrackIds.isEmpty) return const {};
+    final out = <String, String>{};
+    for (var i = 0; i < localTrackIds.length; i += 500) {
+      final chunk = localTrackIds.sublist(
+        i,
+        (i + 500).clamp(0, localTrackIds.length),
+      );
+      final rows =
+          await (_db.select(_db.remoteIdMappings)..where(
+                (t) =>
+                    t.source.equals(source.wire) & t.localTrackId.isIn(chunk),
+              ))
+              .get();
+      for (final row in rows) {
+        out.putIfAbsent(row.localTrackId, () => row.remoteId);
+      }
+    }
+    return out;
   }
 
   /// Все известные варианты этого трека по источникам — ровно то, с чем
@@ -383,9 +434,10 @@ class TracksDao {
     ];
   }
 
-  /// Главный исполнитель вместе с удалённым id: по нему открывается
-  /// карточка артиста, а не только строка с именем.
-  Future<({String name, String remoteId})?> mainArtistOf(String trackId) async {
+  /// Все исполнители трека по порядку значимости вместе с удалённым id.
+  Future<List<({String name, String remoteId})>> artistsOf(
+    String trackId,
+  ) async {
     final query =
         _db.select(_db.trackArtists).join([
             innerJoin(
@@ -394,12 +446,73 @@ class TracksDao {
             ),
           ])
           ..where(_db.trackArtists.trackId.equals(trackId))
-          ..orderBy([OrderingTerm.asc(_db.trackArtists.position)])
-          ..limit(1);
-    final row = await query.getSingleOrNull();
-    if (row == null) return null;
-    final artist = row.readTable(_db.artists);
-    return (name: artist.name, remoteId: artist.remoteArtistId);
+          ..orderBy([OrderingTerm.asc(_db.trackArtists.position)]);
+    final rows = await query.get();
+    return [
+      for (final row in rows)
+        (
+          name: row.readTable(_db.artists).name,
+          remoteId: row.readTable(_db.artists).remoteArtistId,
+        ),
+    ];
+  }
+
+  /// Главный исполнитель вместе с удалённым id: по нему открывается
+  /// карточка артиста, а не только строка с именем.
+  Future<({String name, String remoteId})?> mainArtistOf(
+    String trackId,
+  ) async => (await artistsOf(trackId)).firstOrNull;
+
+  /// Данные для системного «Поделиться» по локальному id трека: название,
+  /// исполнители, числовой id Яндекса с альбомом и `permalink_url` SoundCloud.
+  Future<
+    ({
+      String title,
+      List<String> artists,
+      String? yandexTrackId,
+      String? yandexAlbumId,
+      String? soundCloudPermalinkUrl,
+    })?
+  >
+  shareDataOf(String trackId) async {
+    final track = await byId(trackId);
+    if (track == null) return null;
+    final artists = await artistNamesOf(trackId);
+    final mappings = await (_db.select(
+      _db.remoteIdMappings,
+    )..where((t) => t.localTrackId.equals(trackId))).get();
+    String? yandexTrackId;
+    String? yandexAlbumId;
+    String? soundCloudPermalinkUrl;
+    for (final mapping in mappings) {
+      if (mapping.source == SourceId.yandex.wire) {
+        yandexTrackId ??= mapping.remoteId;
+        if ((yandexAlbumId == null || yandexAlbumId.isEmpty) &&
+            mapping.albumRemoteId != null &&
+            mapping.albumRemoteId!.isNotEmpty) {
+          yandexAlbumId = mapping.albumRemoteId;
+        }
+      } else if (mapping.source == SourceId.soundcloud.wire) {
+        final raw = mapping.remoteJson;
+        if (raw != null && raw.isNotEmpty) {
+          try {
+            final decoded = jsonDecode(raw);
+            if (decoded is Map && decoded['permalink_url'] is String) {
+              soundCloudPermalinkUrl ??= decoded['permalink_url'] as String;
+            }
+          } on FormatException {
+            // Битый JSON в кэше не мешает поделиться текстом трека.
+          }
+        }
+      }
+    }
+    return (
+      title: track.title,
+      artists: artists,
+      yandexTrackId: yandexTrackId,
+      yandexAlbumId: yandexAlbumId,
+      soundCloudPermalinkUrl: soundCloudPermalinkUrl,
+    );
   }
 
   /// Удалённый id альбома из связки с источником — для перехода на альбом.

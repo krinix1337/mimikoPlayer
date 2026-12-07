@@ -105,6 +105,10 @@ class PrefsController extends Notifier<Prefs> {
   @override
   Prefs build() => initialPrefs;
 
+  void adoptStartup(Prefs prefs) {
+    if (prefs != state) state = prefs;
+  }
+
   Future<void> _write(Prefs next) async {
     state = next;
     await savePrefs(AppServices.ensure().db, next);
@@ -181,6 +185,27 @@ class PrefsController extends Notifier<Prefs> {
 
   Future<void> setSpinCookies(bool value) =>
       _write(state.copyWith(spinCookies: value));
+
+  Future<void> setReducedEffects(bool value) =>
+      _write(state.copyWith(reducedEffects: value));
+
+  Future<void> setMiniPlayerProgress(bool value) =>
+      _write(state.copyWith(miniPlayerProgress: value));
+
+  Future<void> setLyricsAlign(LyricsAlign value) =>
+      _write(state.copyWith(lyricsAlign: value));
+
+  Future<void> setLyricsFillStyle(LyricsFillStyle value) =>
+      _write(state.copyWith(lyricsFillStyle: value));
+
+  Future<void> setLyricsSpacing(LyricsSpacing value) =>
+      _write(state.copyWith(lyricsSpacing: value));
+
+  Future<void> setLyricsBlurBackground(bool value) =>
+      _write(state.copyWith(lyricsBlurBackground: value));
+
+  Future<void> setLyricsOffsetMs(int value) =>
+      _write(state.copyWith(lyricsOffsetMs: value.clamp(-5000, 5000)));
 
   Future<void> setCollectStats(bool value) =>
       _write(state.copyWith(collectStats: value));
@@ -430,7 +455,24 @@ final yandexSearchSectionsProvider = FutureProvider.autoDispose
       if (source == null || !ref.watch(yandexReadyProvider)) {
         return const SearchSections();
       }
-      return source.searchSections(query);
+      final hideAi = ref.watch(prefsProvider.select((p) => p.hideAiTracks));
+      final raw = await source.searchSections(query, limit: 20);
+      if (hideAi) await AiFilter.instance.ensureLoaded();
+      return SearchSections(
+        artists: [
+          for (final artist in raw.artists)
+            if (!ArtistBlocklist.instance.isBlockedName(artist.name) &&
+                (!hideAi || !AiFilter.instance.isAiArtistId(artist.remoteId)))
+              artist,
+        ],
+        albums: [
+          for (final album in raw.albums)
+            if (!ArtistBlocklist.instance.isBlocked(album.artists) &&
+                (!hideAi ||
+                    !album.artistIds.any(AiFilter.instance.isAiArtistId)))
+              album,
+        ],
+      );
     });
 
 final yandexSourceProvider = Provider<YandexSource?>((ref) {
@@ -622,6 +664,7 @@ final albumProvider = FutureProvider.autoDispose.family<AlbumSnapshot?, String>(
       coverUrl: album.coverUrl,
       year: album.year,
       artists: album.artists,
+      artistIds: album.artistIds,
       tracks: [
         for (final track in album.tracks)
           if (!AiFilter.instance.isAiTrack(track)) track,
@@ -851,7 +894,7 @@ final librarySyncProvider = FutureProvider<void>((ref) async {
     }
   }
 
-  // Плейлисты — отдельно: падение одного не должно отменять лайки.
+  // Плейлисты и альбомы — отдельно: падение одного не должно отменять остальное.
   if (!ref.mounted) return;
   try {
     final lists = await importYandexPlaylists(source: source, db: services.db);
@@ -861,10 +904,34 @@ final librarySyncProvider = FutureProvider<void>((ref) async {
   } on Object catch (error) {
     AppLogger.instance.warn('плейлисты не синхронизировались: $error');
   }
+  if (!ref.mounted) return;
+  try {
+    final albums = await importYandexLikedAlbums(
+      source: source,
+      db: services.db,
+    );
+    if (!ref.mounted) return;
+    AppLogger.instance.info('коллекция: $albums понравившихся альбомов');
+    ref.invalidate(likedAlbumsProvider);
+  } on Object catch (error) {
+    AppLogger.instance.warn('альбомы не синхронизировались: $error');
+  }
 });
 
 final playlistsProvider = FutureProvider<List<PlaylistOverview>>(
   (ref) => ref.watch(appServicesProvider).db.libraryDao.playlistsOverview(),
+);
+
+final likedAlbumsProvider = FutureProvider<List<LikedAlbumOverview>>(
+  (ref) => ref.watch(appServicesProvider).db.libraryDao.likedAlbumsOverview(),
+);
+
+final albumLikedProvider = FutureProvider.autoDispose.family<bool, String>(
+  (ref, albumId) => ref
+      .watch(appServicesProvider)
+      .db
+      .libraryDao
+      .isAlbumLiked(SourceId.yandex, albumId),
 );
 
 /// Плейлист по локальному id (`yandex:<kind>`): шапка и треки в порядке источника.
@@ -920,7 +987,7 @@ final playlistProvider = FutureProvider.autoDispose
 /// сети просто повторим в следующий раз.
 Future<void> reimportPlaylistsOnce(WidgetRef ref) async {
   final services = ref.read(appServicesProvider);
-  final marker = await services.db.settingsDao.value('playlists_v5_done');
+  final marker = await services.db.settingsDao.value('playlists_v6_done');
   if (marker != null) return;
   final source = services.yandex;
   if (source == null || !source.auth.isReady) return;
@@ -930,7 +997,7 @@ Future<void> reimportPlaylistsOnce(WidgetRef ref) async {
       db: services.db,
     );
     if (!res.complete) return;
-    await services.db.settingsDao.setValue('playlists_v5_done', '1');
+    await services.db.settingsDao.setValue('playlists_v6_done', '1');
     if (ref.context.mounted) ref.invalidate(playlistsProvider);
   } on Object {
     // Офлайн или отказ — попробуем при следующем запуске.
@@ -1023,7 +1090,13 @@ Future<int> syncYandexPlaylists({
     final count = summary.trackCount;
     final changed =
         existing == null || (count != null && existing.trackCount != count);
-    if (!changed) continue;
+    if (!changed) {
+      if (existing.kind != summary.playlistKind) {
+        await db.libraryDao.setPlaylistKind(id, summary.playlistKind);
+        fetched++;
+      }
+      continue;
+    }
     final snapshot = await source.getPlaylist(summary.remotePlaylistId);
     if (snapshot == null) continue;
     await db.libraryDao.importPlaylist(
@@ -1065,9 +1138,14 @@ class PlaylistSyncController extends Notifier<DateTime?> {
         source: source,
         db: services.db,
       );
+      final albumsCount = await importYandexLikedAlbums(
+        source: source,
+        db: services.db,
+      );
       state = DateTime.now();
-      if (changed > 0) {
+      if (changed > 0 || albumsCount >= 0) {
         ref.invalidate(playlistsProvider);
+        ref.invalidate(likedAlbumsProvider);
         ref.invalidate(collectionProvider);
         ref.invalidate(playlistProvider);
       }
@@ -1138,6 +1216,66 @@ Future<({int count, bool complete})> _importYandexPlaylistsInternal({
     count: snapshots.length,
     complete: complete && snapshots.length == target.length,
   );
+}
+
+/// Импортирует понравившиеся альбомы Яндекса и досылает офлайн-лайки.
+Future<int> importYandexLikedAlbums({
+  required YandexSource? source,
+  required AppDatabase db,
+}) async {
+  if (source == null || !source.auth.isReady) return 0;
+  final pending = await db.libraryDao.unsyncedAlbumLikes(SourceId.yandex);
+  for (final item in pending) {
+    final liked = item.pendingOp != -1;
+    final ok = await source.setAlbumLiked(item.remoteAlbumId, liked);
+    if (ok) {
+      await db.libraryDao.markAlbumLikeSynced(
+        SourceId.yandex,
+        item.remoteAlbumId,
+        liked: liked,
+      );
+    }
+  }
+  final remote = await source.likedAlbums();
+  if (remote == null) return 0;
+  return db.libraryDao.syncRemoteLikedAlbums(SourceId.yandex, remote);
+}
+
+/// Оптимистично ставит/снимает лайк альбома и синхронизирует с Яндексом в фоне.
+Future<bool> setAlbumLikeLocal(
+  AppServices services,
+  AlbumSnapshot album,
+  bool liked,
+) async {
+  await services.db.libraryDao.setAlbumLikedLocal(
+    source: SourceId.yandex,
+    remoteAlbumId: album.remoteId,
+    title: album.title,
+    artistName: album.artists.join(', '),
+    coverUrl: album.coverUrl,
+    year: album.year,
+    trackCount: album.tracks.length,
+    liked: liked,
+  );
+  return liked;
+}
+
+Future<bool> syncAlbumLikeRemote(
+  AppServices services,
+  String albumId,
+  bool liked,
+) async {
+  final source = services.yandex;
+  if (source == null) return false;
+  final synced = await source.setAlbumLiked(albumId, liked);
+  if (synced) {
+    await services.db.libraryDao.markAlbumLikeSynced(
+      SourceId.yandex,
+      albumId,
+      liked: liked,
+    );
+  }
+  return synced;
 }
 
 final class DatabaseInfo {

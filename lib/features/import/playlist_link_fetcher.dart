@@ -94,16 +94,30 @@ final class PlaylistLinkFetcher {
     if (script == null) return null;
     final entity = _find(jsonDecode(script.group(1)!), 'trackList');
     if (entity is! Map || entity['trackList'] is! List) return null;
-    final rows = <String>[
-      for (final track in entity['trackList'] as List)
-        if (track is Map &&
-            '${track['title'] ?? ''}'.trim().isNotEmpty &&
-            '${track['subtitle'] ?? ''}'.trim().isNotEmpty)
-          '${'${track['subtitle']}'.trim()} - '
-              '${'${track['title']}'.trim()}',
-    ];
+    final rows = <String>[];
+    for (final track in entity['trackList'] as List) {
+      if (track is! Map) continue;
+      final trackTitle = '${track['title'] ?? ''}'
+          .replaceAll('\u00A0', ' ')
+          .trim();
+      var artistLine = '${track['subtitle'] ?? ''}'
+          .replaceAll('\u00A0', ' ')
+          .trim();
+      if (artistLine.isEmpty && track['artists'] is List) {
+        artistLine = [
+          for (final a in track['artists'] as List)
+            if (a is Map && '${a['name'] ?? ''}'.trim().isNotEmpty)
+              '${a['name']}'.trim(),
+        ].join(', ');
+      }
+      if (trackTitle.isNotEmpty && artistLine.isNotEmpty) {
+        rows.add('$artistLine - $trackTitle');
+      }
+    }
     if (rows.isEmpty) return null;
-    final title = '${entity['name'] ?? entity['title'] ?? ''}'.trim();
+    final title = '${entity['name'] ?? entity['title'] ?? ''}'
+        .replaceAll('\u00A0', ' ')
+        .trim();
     return PlaylistLinkRows(title: title, rows: rows);
   }
 

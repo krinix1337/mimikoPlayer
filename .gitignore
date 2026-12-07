@@ -11,15 +11,16 @@ build/
 .vscode/
 
 # Android
-android/.gradle/
+**/.gradle/
 android/local.properties
 android/app/debug/
 android/app/profile/
 android/app/release/
-android/.kotlin/
+**/.kotlin/
 android/key.properties
 *.jks
 *.keystore
+*.apk
 
 # Прочее
 .DS_Store
@@ -30,5 +31,5 @@ Thumbs.db
 docs/API_PROBE.md
 docs/social-preview.png
 docs/releases/*.html
-bugs.md
+roadmap.md
 .claude/

@@ -151,6 +151,74 @@ class LibraryDao {
     return {for (final row in rows) row.localTrackId};
   }
 
+  /// Локальные id из переданных, добавленные в «Любимое».
+  Future<Set<String>> likedAmong(List<String> trackIds) async {
+    if (trackIds.isEmpty) return const {};
+    final rows = await (_db.select(
+      _db.likes,
+    )..where((t) => t.state.equals(1) & t.localTrackId.isIn(trackIds))).get();
+    return {for (final row in rows) row.localTrackId};
+  }
+
+  /// Локальные id из переданных, уже добавленные в коллекцию («Любимое»
+  /// или любой сохранённый плейлист): волна старается не крутить их по кругу.
+  /// Также ловит другие релизы той же песни (`titleNorm` + `mainArtistId`).
+  Future<Set<String>> inCollectionAmong(List<String> trackIds) async {
+    if (trackIds.isEmpty) return const {};
+    final likedRows = await (_db.select(
+      _db.likes,
+    )..where((t) => t.state.equals(1) & t.localTrackId.isIn(trackIds))).get();
+    final playlistRows = await (_db.select(
+      _db.playlistTracks,
+    )..where((t) => t.localTrackId.isIn(trackIds))).get();
+    final matched = <String>{
+      for (final row in likedRows) row.localTrackId,
+      for (final row in playlistRows) row.localTrackId,
+    };
+
+    final remainingIds = [
+      for (final id in trackIds)
+        if (!matched.contains(id)) id,
+    ];
+    if (remainingIds.isEmpty) return matched;
+
+    final candidates = await (_db.select(
+      _db.tracks,
+    )..where((t) => t.id.isIn(remainingIds))).get();
+    final titleNorms = {
+      for (final track in candidates)
+        if (track.titleNorm.isNotEmpty) track.titleNorm,
+    }.toList();
+    if (titleNorms.isEmpty) return matched;
+
+    final collectionPairs = <String>{};
+    final likedMatchRows = await (_db.select(_db.likes).join([
+      innerJoin(_db.tracks, _db.tracks.id.equalsExp(_db.likes.localTrackId)),
+    ])..where(_db.likes.state.equals(1) & _db.tracks.titleNorm.isIn(titleNorms))).get();
+    for (final row in likedMatchRows) {
+      final track = row.readTable(_db.tracks);
+      collectionPairs.add('${track.titleNorm}|${track.mainArtistId ?? ''}');
+    }
+    final playlistMatchRows = await (_db.select(_db.playlistTracks).join([
+      innerJoin(
+        _db.tracks,
+        _db.tracks.id.equalsExp(_db.playlistTracks.localTrackId),
+      ),
+    ])..where(_db.tracks.titleNorm.isIn(titleNorms))).get();
+    for (final row in playlistMatchRows) {
+      final track = row.readTable(_db.tracks);
+      collectionPairs.add('${track.titleNorm}|${track.mainArtistId ?? ''}');
+    }
+    for (final candidate in candidates) {
+      if (collectionPairs.contains(
+        '${candidate.titleNorm}|${candidate.mainArtistId ?? ''}',
+      )) {
+        matched.add(candidate.id);
+      }
+    }
+    return matched;
+  }
+
   Future<List<String>> likedTrackIds() async {
     final rows =
         await (_db.select(_db.likes)
@@ -821,11 +889,20 @@ class LibraryDao {
   /// `TracksDao.ingest`, здесь остаются только связи.
   /// Удаляет локальные плейлисты, которых больше нет на сервере: иначе
   /// удалённый в другом клиенте плейлист остаётся в коллекции навсегда.
-  Future<int> removePlaylistsExcept(Set<String> keepIds) {
+  Future<void> setPlaylistKind(String playlistId, String kind) =>
+      (_db.update(_db.playlists)..where((t) => t.id.equals(playlistId))).write(
+        PlaylistsCompanion(kind: Value(kind)),
+      );
+
+  /// Удаляет устаревшие плейлисты указанного источника (кроме переданных id).
+  Future<int> removePlaylistsExcept(
+    Set<String> keepIds, {
+    SourceId source = SourceId.yandex,
+  }) {
     return (_db.delete(_db.playlists)..where(
           (t) => keepIds.isEmpty
-              ? t.source.equals(SourceId.yandex.wire)
-              : t.source.equals(SourceId.yandex.wire) & t.id.isNotIn(keepIds),
+              ? t.source.equals(source.wire)
+              : t.source.equals(source.wire) & t.id.isNotIn(keepIds),
         ))
         .go();
   }
@@ -847,7 +924,7 @@ class LibraryDao {
             title: snapshot.title,
             description: Value(snapshot.description),
             coverUrl: Value(snapshot.coverUrl),
-            kind: const Value('imported'),
+            kind: Value(snapshot.kind ?? 'imported'),
             totalTracks: Value(snapshot.total ?? snapshot.tracks.length),
             canEdit: const Value(false),
             lastSyncedAt: Value(now),
@@ -897,6 +974,160 @@ class LibraryDao {
     });
 
     return playlistId;
+  }
+
+  /// Проверяет, добавлен ли альбом в понравившиеся (учитывая отложенные офлайн-операции).
+  Future<bool> isAlbumLiked(SourceId source, String remoteAlbumId) async {
+    final id = '${source.wire}:$remoteAlbumId';
+    final row =
+        await (_db.select(_db.likedAlbums)
+              ..where((t) => t.id.equals(id))
+              ..limit(1))
+            .getSingleOrNull();
+    return row != null && row.pendingOp != -1;
+  }
+
+  /// Список понравившихся альбомов от новых к старым.
+  Future<List<LikedAlbumOverview>> likedAlbumsOverview() async {
+    final rows =
+        await (_db.select(_db.likedAlbums)
+              ..where((t) => t.pendingOp.isNull() | t.pendingOp.equals(1))
+              ..orderBy([(t) => OrderingTerm.desc(t.likedAt)]))
+            .get();
+    return [
+      for (final row in rows)
+        LikedAlbumOverview(
+          id: row.id,
+          source: SourceId.fromWire(row.source),
+          remoteAlbumId: row.remoteAlbumId,
+          title: row.title,
+          artistName: row.artistName,
+          coverUrl: row.coverUrl,
+          year: row.year,
+          trackCount: row.trackCount,
+          likedAt: row.likedAt,
+        ),
+    ];
+  }
+
+  /// Локальный оптимистичный лайк / дизлайк альбома (до ответа Яндекса).
+  Future<void> setAlbumLikedLocal({
+    required SourceId source,
+    required String remoteAlbumId,
+    required String title,
+    String artistName = '',
+    String? coverUrl,
+    int? year,
+    int? trackCount,
+    required bool liked,
+  }) async {
+    final id = '${source.wire}:$remoteAlbumId';
+    final existing =
+        await (_db.select(_db.likedAlbums)
+              ..where((t) => t.id.equals(id))
+              ..limit(1))
+            .getSingleOrNull();
+
+    if (liked) {
+      await _db
+          .into(_db.likedAlbums)
+          .insertOnConflictUpdate(
+            LikedAlbumsCompanion.insert(
+              id: id,
+              source: source.wire,
+              remoteAlbumId: remoteAlbumId,
+              title: title,
+              artistName: Value(artistName),
+              coverUrl: Value(coverUrl),
+              year: Value(year),
+              trackCount: Value(trackCount),
+              likedAt: Value(DateTime.now()),
+              syncedToRemote: const Value(false),
+              pendingOp: const Value(1),
+            ),
+          );
+      return;
+    }
+
+    if (existing == null || source == SourceId.local) {
+      await (_db.delete(_db.likedAlbums)..where((t) => t.id.equals(id))).go();
+      return;
+    }
+    await (_db.update(_db.likedAlbums)..where((t) => t.id.equals(id))).write(
+      const LikedAlbumsCompanion(
+        syncedToRemote: Value(false),
+        pendingOp: Value(-1),
+      ),
+    );
+  }
+
+  Future<void> markAlbumLikeSynced(
+    SourceId source,
+    String remoteAlbumId, {
+    required bool liked,
+  }) async {
+    final id = '${source.wire}:$remoteAlbumId';
+    if (!liked) {
+      await (_db.delete(_db.likedAlbums)..where((t) => t.id.equals(id))).go();
+      return;
+    }
+    await (_db.update(_db.likedAlbums)..where((t) => t.id.equals(id))).write(
+      const LikedAlbumsCompanion(
+        syncedToRemote: Value(true),
+        pendingOp: Value(null),
+      ),
+    );
+  }
+
+  Future<List<LikedAlbum>> unsyncedAlbumLikes(SourceId source) =>
+      (_db.select(_db.likedAlbums)..where(
+            (t) => t.source.equals(source.wire) & t.syncedToRemote.equals(false),
+          ))
+          .get();
+
+  /// Импорт удалённых лайкнутых альбомов без затирания офлайн-операций.
+  Future<int> syncRemoteLikedAlbums(
+    SourceId source,
+    List<AlbumBrief> albums,
+  ) async {
+    await _db.transaction(() async {
+      final unsynced = await unsyncedAlbumLikes(source);
+      final unsyncedById = {for (final row in unsynced) row.remoteAlbumId: row};
+
+      await (_db.delete(_db.likedAlbums)..where(
+            (t) =>
+                t.source.equals(source.wire) & t.syncedToRemote.equals(true),
+          ))
+          .go();
+
+      final base = DateTime.now();
+      await _db.batch((batch) {
+        for (var i = 0; i < albums.length; i++) {
+          final album = albums[i];
+          if (album.remoteId.isEmpty) continue;
+          if (unsyncedById.containsKey(album.remoteId)) continue;
+          batch.insert(
+            _db.likedAlbums,
+            LikedAlbumsCompanion.insert(
+              id: '${source.wire}:${album.remoteId}',
+              source: source.wire,
+              remoteAlbumId: album.remoteId,
+              title: album.title,
+              artistName: Value(album.artists.join(', ')),
+              coverUrl: Value(album.coverUrl),
+              year: Value(album.year),
+              trackCount: Value(album.trackCount),
+              // Сохраняем порядок сервиса: ранние элементы в ответе — более свежие.
+              likedAt: Value(base.subtract(Duration(seconds: i))),
+              syncedToRemote: const Value(true),
+              pendingOp: const Value(null),
+            ),
+            mode: InsertMode.insertOrReplace,
+          );
+        }
+      });
+    });
+    return albums.length;
   }
 }
 
@@ -999,4 +1230,36 @@ final class PlaylistOverview {
   final String source;
   final String? coverUrl;
   final int trackCount;
+
+  /// Безопасная классификация для старых строк с `kind = 'imported'`.
+  String get effectiveKind {
+    if (kind != 'imported') return kind;
+    if (source == 'local') return 'local';
+    if (id.split(':').length >= 3) return 'liked';
+    return 'user';
+  }
+}
+
+final class LikedAlbumOverview {
+  const LikedAlbumOverview({
+    required this.id,
+    required this.source,
+    required this.remoteAlbumId,
+    required this.title,
+    required this.artistName,
+    this.coverUrl,
+    this.year,
+    this.trackCount,
+    this.likedAt,
+  });
+
+  final String id;
+  final SourceId source;
+  final String remoteAlbumId;
+  final String title;
+  final String artistName;
+  final String? coverUrl;
+  final int? year;
+  final int? trackCount;
+  final DateTime? likedAt;
 }

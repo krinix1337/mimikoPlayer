@@ -353,4 +353,64 @@ void main() {
       expect(tokenCalls, lessThanOrEqualTo(2));
     },
   );
+
+  test(
+    'TrackListImporter переключается на SoundCloud при отсутствии треков в Яндексе (в т.ч. multi-artist Spotify)',
+    () async {
+      final db = AppDatabase.forTesting(NativeDatabase.memory());
+      addTearDown(db.close);
+
+      final yandexDio = Dio(
+        BaseOptions(
+          baseUrl: 'https://api.music.yandex.net',
+          validateStatus: (s) => s != null && s < 600,
+        ),
+      )..httpClientAdapter = _FnAdapter((_) => _jsonBody({'result': {}}));
+
+      final yandex = YandexSource(api: YandexApi(dio: yandexDio));
+      addTearDown(yandex.dispose);
+
+      final scDio = Dio(
+        BaseOptions(validateStatus: (s) => s != null && s < 600),
+      )..httpClientAdapter = _FnAdapter((opts) {
+          if ('${opts.uri}'.contains('/search/tracks')) {
+            return _jsonBody({
+              'collection': [
+                {
+                  'kind': 'track',
+                  'id': 9001,
+                  'title': 'Neon Vice (GTA 6 Radio)',
+                  'duration': 195000,
+                  'playback_count': 4200,
+                  'streamable': true,
+                  'policy': 'ALLOW',
+                  'user': {'username': 'Tom Petty'},
+                },
+              ],
+            });
+          }
+          return _jsonBody({'collection': []});
+        });
+
+      final sc = SoundCloudSource(api: SoundCloudApi(dio: scDio));
+      addTearDown(sc.dispose);
+      final importer = TrackListImporter(
+        yandex: yandex,
+        soundCloud: sc,
+        db: db,
+      );
+
+      final result = await importer.import(
+        title: 'GTA 6 Import',
+        text: 'Tom Petty, Heartbreakers - Neon Vice (GTA 6 Radio)',
+      );
+
+      expect(result.matched, 1);
+      expect(result.skipped, 0);
+      expect(result.playlistId, isNotNull);
+      final rows = await db.libraryDao.playlistRows(result.playlistId!);
+      expect(rows, hasLength(1));
+      expect(rows.single.title, contains('Neon Vice'));
+    },
+  );
 }

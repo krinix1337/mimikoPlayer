@@ -22,14 +22,13 @@ class AppTheme {
       colorScheme: scheme,
       scaffoldBackgroundColor: scheme.surface,
       // Sparkle на телефоне почти не видно: казалось, что тап не попал.
-      // Обычная волна заметнее, а подсветка держится, пока палец на кнопке.
+      // Обычная волна заметнее, а подсветка держитcя, пока палец на кнопке.
       splashFactory: InkRipple.splashFactory,
       splashColor: scheme.primary.withValues(alpha: 0.16),
       highlightColor: scheme.onSurface.withValues(alpha: 0.08),
       disabledColor: scheme.onSurface.withValues(alpha: 0.38),
       textTheme: text,
       primaryTextTheme: text,
-      extensions: const [],
       dividerTheme: DividerThemeData(
         color: scheme.outlineVariant,
         thickness: 1,
@@ -64,7 +63,6 @@ class AppTheme {
         margin: EdgeInsets.zero,
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(radius),
-          side: BorderSide.none,
         ),
       ),
       navigationBarTheme: NavigationBarThemeData(
@@ -229,20 +227,33 @@ class AppTheme {
         surfaceTintColor: Colors.transparent,
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(radius + 8),
-          side: BorderSide.none,
         ),
         titleTextStyle: text.headlineSmall,
         contentTextStyle: text.bodyMedium,
       ),
       snackBarTheme: SnackBarThemeData(
         behavior: SnackBarBehavior.floating,
-        backgroundColor: scheme.inverseSurface,
+        elevation: 6,
+        backgroundColor: brightness == Brightness.dark
+            ? Color.alphaBlend(
+                scheme.primary.withValues(alpha: 0.08),
+                scheme.surfaceContainerHigh,
+              )
+            : scheme.inverseSurface,
         contentTextStyle: text.bodyMedium?.copyWith(
-          color: scheme.onInverseSurface,
+          color: brightness == Brightness.dark
+              ? scheme.onSurface
+              : scheme.onInverseSurface,
+          fontWeight: FontWeight.w500,
         ),
         actionTextColor: _actionInk(scheme),
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(radius),
+          side: brightness == Brightness.dark
+              ? BorderSide(
+                  color: scheme.outlineVariant.withValues(alpha: 0.42),
+                )
+              : BorderSide.none,
         ),
         // Без фиксированной ширины: 420 больше экрана телефона, и уведомление
         // растягивалось от края до края без полей.
@@ -253,13 +264,14 @@ class AppTheme {
         surfaceTintColor: Colors.transparent,
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(radius),
-          side: BorderSide.none,
         ),
       ),
       menuTheme: MenuThemeData(
         style: MenuStyle(
           shape: WidgetStatePropertyAll(
-            RoundedRectangleBorder(borderRadius: BorderRadius.circular(radius)),
+            RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(radius),
+            ),
           ),
         ),
       ),
@@ -272,14 +284,14 @@ class AppTheme {
         ),
       ),
       bottomSheetTheme: BottomSheetThemeData(
-        backgroundColor: scheme.surfaceContainerLow,
+        backgroundColor: scheme.surfaceContainerHigh,
+        modalBackgroundColor: scheme.surfaceContainerHigh,
         surfaceTintColor: Colors.transparent,
         modalElevation: 0,
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.vertical(
             top: Radius.circular(radius + 12),
           ),
-          side: BorderSide.none,
         ),
       ),
     );

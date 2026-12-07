@@ -1,5 +1,6 @@
 import 'dart:math' as math;
 
+import '../../core/sources/source_dto.dart';
 import '../../core/sources/source_errors.dart';
 import '../../core/sources/source_id.dart';
 import '../../core/sources/stream_target.dart';
@@ -141,6 +142,7 @@ final class NowPlaying {
     this.coverUrl,
     this.explicitFlag = false,
     this.isAi = false,
+    this.variants = const [],
   });
 
   final String localTrackId;
@@ -153,6 +155,13 @@ final class NowPlaying {
 
   /// Трек/артист есть в списке ИИ-исполнителей.
   final bool isAi;
+
+  /// Все известные удалённые ссылки трека: помогает подсветить играющий
+  /// трек в альбоме, поиске и чарте, даже когда локальный ID ещё не совпал.
+  final List<RemoteTrackRef> variants;
+
+  bool matchesRemote(RemoteTrackRef ref) =>
+      variants.any((v) => v.source == ref.source && v.remoteId == ref.remoteId);
 }
 
 final class PlayerIssue {

@@ -32,7 +32,7 @@ void _open(GoRouter router) {
     return;
   }
   if (_lastOpen != null &&
-      now.difference(_lastOpen!) < const Duration(milliseconds: 450)) {
+      now.difference(_lastOpen!) < const Duration(milliseconds: 250)) {
     return;
   }
   _lastOpen = now;

@@ -13,7 +13,20 @@ final class LibraryActions {
 
   final AppServices services;
 
-  Future<bool> setFeedback(String localTrackId, int state) async {
+  /// Немедленно сохраняет отметку в локальной БД (без ожидания сети) и
+  /// возвращает предыдущее состояние для корректного отката на сервере.
+  Future<int> setFeedbackLocal(String localTrackId, int state) async {
+    final previous = await feedbackOf(localTrackId);
+    await services.db.libraryDao.setLike(localTrackId, state);
+    return previous;
+  }
+
+  /// Синхронизирует уже сохранённую локальную отметку с Яндексом в фоне.
+  Future<bool> syncFeedbackRemote(
+    String localTrackId,
+    int state, {
+    required int previous,
+  }) async {
     var synced = false;
     final yandex = services.yandex;
     if (yandex != null) {
@@ -23,7 +36,6 @@ final class LibraryActions {
           .firstOrNull;
       if (yandexTrack != null) {
         final remoteId = yandexTrack.ref.remoteId;
-        final previous = await feedbackOf(localTrackId);
         synced = await yandex.setTrackFeedback(
           remoteId,
           state,
@@ -45,12 +57,18 @@ final class LibraryActions {
         }
       }
     }
-    await services.db.libraryDao.setLike(
-      localTrackId,
-      state,
-      remoteSource: synced && state != 0 ? SourceId.yandex : null,
-    );
+    if (synced && state != 0) {
+      await services.db.libraryDao.markFeedbackSynced(
+        localTrackId,
+        SourceId.yandex,
+      );
+    }
     return synced;
+  }
+
+  Future<bool> setFeedback(String localTrackId, int state) async {
+    final previous = await setFeedbackLocal(localTrackId, state);
+    return syncFeedbackRemote(localTrackId, state, previous: previous);
   }
 
   Future<int> feedbackOf(String localTrackId) =>

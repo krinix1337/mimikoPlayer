@@ -36,6 +36,7 @@ class Routes {
   static const collectionRecent = '/library/recent';
   static const collectionDownloaded = '/library/downloaded';
   static const collectionPlaylists = '/library/playlists';
+  static const collectionAlbums = '/library/albums';
 
   /// `/library/playlists/yandex%3A123456` — id плейлиста внутри пути.
   static const playlistPrefix = '/library/playlists';

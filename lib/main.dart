@@ -12,9 +12,10 @@ import 'app_services.dart';
 import 'core/logging/app_logger.dart';
 import 'core/logging/frame_stats.dart';
 import 'core/platform/mimiko_platform.dart';
-import 'core/prefs/prefs_store.dart';
+import 'core/prefs/prefs.dart';
 import 'features/downloads/download_worker.dart';
 import 'features/player/audio_handler.dart';
+import 'features/player/lazy_playback_controller.dart';
 
 Future<void> main() async {
   final startup = Stopwatch()..start();
@@ -24,60 +25,111 @@ Future<void> main() async {
 
   WidgetsFlutterBinding.ensureInitialized();
   FrameStats.install();
-  await SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
-
-  final services = AppServices.ensure();
-  await services.applyPreferences();
-  step('настройки');
-  initialPrefs = await loadPrefs(services.db);
-  step('база');
-
-  // Инициализация сервиса до runApp: после смерти процесса этот же вызов
-  // поднимает плеер в headless-движке, и очередь восстанавливается из БД.
-  final handler = await AudioService.init<MusicBackgroundAudioHandler>(
-    builder: () => MusicBackgroundAudioHandler(services),
-    config: AudioServiceConfig(
-      androidNotificationChannelId: 'net.nekto.phoneyandex.media',
-      androidNotificationChannelName: _channelName(initialPrefs.localeCode),
-      androidNotificationChannelDescription: _channelDescription(
-        initialPrefs.localeCode,
-      ),
-      androidNotificationIcon: 'drawable/ic_stat_mimiko',
-      // Пауза короче 10 минут не должна ронять foreground-сервис: иначе
-      // на Android 17 теряется while-in-use и resume играет в тишину.
-      // Ongoing-флаг с этим сочетанием запрещён ассертом плагина.
-      androidStopForegroundOnPause: false,
-      androidNotificationOngoing: false,
-      androidResumeOnClick: true,
-      androidNotificationClickStartsActivity: true,
-      artDownscaleWidth: 512,
-      artDownscaleHeight: 512,
-      fastForwardInterval: Duration(seconds: 15),
-      rewindInterval: Duration(seconds: 15),
-    ),
+  unawaited(
+    SystemChrome.setEnabledSystemUIMode(
+      SystemUiMode.edgeToEdge,
+    ).catchError((Object _) {}),
   );
 
-  step('плеер');
-  unawaited(MimikoPlatform.patchMediaButtons());
+  final services = AppServices.ensure();
+  var prefsTimedOut = false;
+  try {
+    initialPrefs = await services.readFastStartupPrefs().timeout(
+      const Duration(milliseconds: 900),
+      onTimeout: () {
+        prefsTimedOut = true;
+        AppLogger.instance.warn('старт: таймаут быстрого чтения настроек (900 мс)');
+        return const Prefs();
+      },
+    );
+  } on Object catch (error) {
+    AppLogger.instance.warn('старт: сбой загрузки настроек: $error');
+    initialPrefs = const Prefs();
+  }
+  step('настройки');
 
-  // Плагин при service-запуске исполняет стандартный entrypoint, то есть этот
-  // же main() без окна. runApp тут безопасен: движок без поверхности просто не
-  // рисует, а плеер и восстановление очереди идут от того же экземпляра.
-  runApp(AppRoot(controller: handler));
+  // Запускаем интерфейс сразу через LazyPlaybackController, не дожидаясь
+  // системной привязки AudioService: на холодном старте или при фоне HyperOS
+  // bindService мог держать чёрный сплэш несколько секунд до первого кадра.
+  final lazyController = LazyPlaybackController();
+  runApp(AppRoot(controller: lazyController));
   step('runApp');
 
-  // Всё, что не нужно для первого кадра, — после него. Запрос разрешения
-  // раньше стоял до runApp: в движке без окна системный диалог показать
-  // некуда, ожидание не кончалось, и окно, открытое позже, оставалось чёрным.
-  // Колбэк кадра срабатывает только когда есть поверхность, то есть окно.
+  unawaited(_initAudioService(services, lazyController, step));
+
   WidgetsBinding.instance.addPostFrameCallback((_) {
     step('первый кадр');
-    unawaited(_requestNotificationPermission());
+    unawaited(_postFrameInit(services, prefsTimedOut, step));
   });
+}
+
+Future<void> _initAudioService(
+  AppServices services,
+  LazyPlaybackController lazyController,
+  void Function(String) step,
+) async {
+  MusicBackgroundAudioHandler? createdHandler;
+  late final MusicBackgroundAudioHandler handler;
+  try {
+    handler = await AudioService.init<MusicBackgroundAudioHandler>(
+      builder: () => createdHandler ??= MusicBackgroundAudioHandler(services),
+      config: AudioServiceConfig(
+        androidNotificationChannelId: 'net.nekto.phoneyandex.media',
+        androidNotificationChannelName: _channelName(initialPrefs.localeCode),
+        androidNotificationChannelDescription: _channelDescription(
+          initialPrefs.localeCode,
+        ),
+        androidNotificationIcon: 'drawable/ic_stat_mimiko',
+        // Пауза короче 10 минут не должна ронять foreground-сервис: иначе
+        // на Android 17 теряется while-in-use и resume играет в тишину.
+        // Ongoing-флаг с этим сочетанием запрещён ассертом плагина.
+        androidStopForegroundOnPause: false,
+        androidNotificationOngoing: false,
+        androidResumeOnClick: true,
+        androidNotificationClickStartsActivity: true,
+        artDownscaleWidth: 512,
+        artDownscaleHeight: 512,
+        fastForwardInterval: Duration(seconds: 15),
+        rewindInterval: Duration(seconds: 15),
+      ),
+    ).timeout(const Duration(seconds: 4));
+  } on TimeoutException {
+    AppLogger.instance.warn(
+      'старт: таймаут AudioService.init (4 с), продолжаем с локальным handler',
+    );
+    handler = createdHandler ?? MusicBackgroundAudioHandler(services);
+  } on Object catch (error) {
+    AppLogger.instance.warn('старт: ошибка AudioService.init: $error');
+    handler = createdHandler ?? MusicBackgroundAudioHandler(services);
+  }
+  lazyController.attach(handler);
+  step('плеер');
+  unawaited(MimikoPlatform.patchMediaButtons());
+}
+
+Future<void> _postFrameInit(
+  AppServices services,
+  bool prefsTimedOut,
+  void Function(String) step,
+) async {
+  unawaited(_requestNotificationPermission());
   unawaited(_initWorkManager());
+  if (prefsTimedOut) {
+    try {
+      final loaded = await services.readFastStartupPrefs();
+      initialPrefs = loaded;
+      AppServices.onLateStartupPrefs?.call(loaded);
+      await services.warmupAfterFirstFrame(loaded);
+    } on Object {
+      // Игнорируем: дефолты уже применены.
+    }
+  } else {
+    unawaited(services.warmupAfterFirstFrame(initialPrefs));
+  }
   // Аккаунт подтягиваем после первого кадра: логин нужен не для старта,
   // а для запросов к Яндексу, и не должен задерживать окно.
   unawaited(services.restoreAccount());
+  step('фоновый прогрев');
 }
 
 /// Название канала создаётся один раз на уровне системы и перевести его
@@ -98,8 +150,12 @@ Future<void> _initWorkManager() async {
 }
 
 Future<void> _requestNotificationPermission() async {
-  final status = await Permission.notification.status;
-  if (status.isGranted) return;
-  final result = await Permission.notification.request();
-  AppLogger.instance.info('разрешение уведомлений: ${result.name}');
+  try {
+    final status = await Permission.notification.status;
+    if (status.isGranted) return;
+    final result = await Permission.notification.request();
+    AppLogger.instance.info('разрешение уведомлений: ${result.name}');
+  } on Object catch (error) {
+    AppLogger.instance.warn('запрос разрешения уведомлений не удался: $error');
+  }
 }

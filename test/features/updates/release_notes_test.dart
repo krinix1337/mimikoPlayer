@@ -56,4 +56,28 @@ void main() {
     expect(heroes, hasLength(2));
     expect(heroes.map((h) => h.tag).toSet(), hasLength(2));
   });
+
+  testWidgets('секции заметок рендерят иконочные бейджи и чек-индикаторы', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      const MaterialApp(
+        home: Scaffold(
+          body: SingleChildScrollView(
+            child: ReleaseNotes(
+              '## Производительность и GPU\n'
+              '- Быстрее запуск.\n\n'
+              '## Волна и очередь\n'
+              '1. Первый шаг.',
+            ),
+          ),
+        ),
+      ),
+    );
+
+    expect(find.byIcon(Icons.speed_rounded), findsOneWidget);
+    expect(find.byIcon(Icons.waves_rounded), findsOneWidget);
+    expect(find.byIcon(Icons.check_rounded), findsOneWidget);
+    expect(find.text('1'), findsOneWidget);
+  });
 }

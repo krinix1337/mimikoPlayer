@@ -74,3 +74,24 @@ class Likes extends Table {
   @override
   Set<Column> get primaryKey => {localTrackId};
 }
+
+@TableIndex(name: 'liked_albums_by_date', columns: {#likedAt})
+class LikedAlbums extends Table {
+  /// `<source>:<remoteAlbumId>`, например `yandex:12345`.
+  TextColumn get id => text()();
+  TextColumn get source => text()();
+  TextColumn get remoteAlbumId => text()();
+  TextColumn get title => text()();
+  TextColumn get artistName => text().withDefault(const Constant(''))();
+  TextColumn get coverUrl => text().nullable()();
+  IntColumn get year => integer().nullable()();
+  IntColumn get trackCount => integer().nullable()();
+  DateTimeColumn get likedAt => dateTime().withDefault(currentDateAndTime)();
+  BoolColumn get syncedToRemote => boolean().withDefault(const Constant(true))();
+
+  /// 1 = поставить лайк на сервере, -1 = снять лайк на сервере, null = синхронизировано.
+  IntColumn get pendingOp => integer().nullable()();
+
+  @override
+  Set<Column> get primaryKey => {id};
+}

@@ -15,6 +15,7 @@ import 'package:phoneyandex/features/player/playback_controller.dart';
 import 'package:phoneyandex/features/player/player_snapshot.dart';
 import 'package:phoneyandex/features/player/ui/player_screen.dart';
 import 'package:phoneyandex/l10n/app_localizations.dart';
+import 'package:phoneyandex/sources/lyrics/lrclib.dart';
 import 'package:phoneyandex/theme/app_theme.dart';
 import 'package:phoneyandex/widgets/track_cover.dart';
 
@@ -330,6 +331,94 @@ void main() {
         find.descendant(of: tile, matching: find.byType(TrackCover)),
         findsOneWidget,
       );
+    },
+  );
+
+  testWidgets(
+    'PlayerScreen: переключение текста поверх обложки и разворачивание на весь экран',
+    (tester) async {
+      tester.view.physicalSize = const Size(412, 915);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      final db = AppDatabase.forTesting(NativeDatabase.memory());
+      addTearDown(db.close);
+      final services = AppServices.forTesting(db: db);
+      addTearDown(services.dispose);
+
+      final track = await db.tracksDao.ingest(
+        const SourceTrack(
+          ref: RemoteTrackRef(SourceId.local, '/music/lyrics_song.mp3'),
+          title: 'Трек с текстом',
+          artists: ['Артист'],
+          duration: Duration(minutes: 3),
+        ),
+      );
+      final initial = PlayerSnapshot(
+        current: NowPlaying(
+          localTrackId: track.localTrackId,
+          title: 'Трек с текстом',
+          artist: 'Артист',
+        ),
+        queue: [track.localTrackId],
+        index: 0,
+        playing: false,
+        duration: const Duration(minutes: 3),
+        position: const Duration(seconds: 5),
+        usedSource: SourceId.local,
+        quality: Quality.high,
+      );
+      final playback = _FakePlaybackController(initial);
+      addTearDown(playback.dispose);
+
+      final lyrics = LrcLib.parse({
+        'syncedLyrics': '[00:00.00]Первая строка\n[00:15.00]Вторая строка',
+      });
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            appServicesProvider.overrideWithValue(services),
+            playbackControllerProvider.overrideWithValue(playback),
+            playerSnapshotProviderValue.overrideWithValue(initial),
+            prefsProvider.overrideWith(() => _FixedPrefsController(const Prefs())),
+            trackLyricsProvider.overrideWith((ref, id) async => lyrics),
+          ],
+          child: MaterialApp(
+            locale: const Locale('ru'),
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            theme: AppTheme.build(Brightness.dark, const Prefs()),
+            home: const PlayerScreen(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // До нажатия кнопки текста обложка на месте, а кнопка «на весь экран» скрыта.
+      expect(find.byIcon(Icons.open_in_full_rounded), findsNothing);
+
+      // 1. Включаем текст — он появляется в области обложки с кнопкой fullscreen.
+      await tester.tap(find.byIcon(Icons.lyrics_rounded));
+      await tester.pumpAndSettle();
+      expect(find.byIcon(Icons.open_in_full_rounded), findsOneWidget);
+      expect(find.text('Первая строка'), findsWidgets);
+
+      // 2. Открываем на весь экран — пропадают кнопки управления плеером.
+      await tester.tap(find.byIcon(Icons.open_in_full_rounded));
+      await tester.pumpAndSettle();
+      expect(find.byIcon(Icons.close_fullscreen_rounded), findsOneWidget);
+      expect(find.byIcon(Icons.tune_rounded), findsOneWidget);
+      expect(find.byIcon(Icons.play_arrow_rounded).hitTestable(), findsNothing);
+
+      // 3. Возвращаемся из полного экрана и закрываем текст обратно к обложке.
+      await tester.tap(find.byIcon(Icons.close_fullscreen_rounded));
+      await tester.pumpAndSettle();
+      expect(find.byIcon(Icons.open_in_full_rounded), findsOneWidget);
+
+      await tester.tap(find.byIcon(Icons.lyrics_rounded));
+      await tester.pumpAndSettle();
+      expect(find.byIcon(Icons.open_in_full_rounded), findsNothing);
     },
   );
 }

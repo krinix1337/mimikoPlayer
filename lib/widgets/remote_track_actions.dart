@@ -33,6 +33,7 @@ class RemoteTrackActions extends ConsumerStatefulWidget {
 class _RemoteTrackActionsState extends ConsumerState<RemoteTrackActions> {
   String? _localId;
   bool _ingesting = false;
+  Future<String?>? _pendingEnsure;
 
   @override
   void initState() {
@@ -49,6 +50,7 @@ class _RemoteTrackActionsState extends ConsumerState<RemoteTrackActions> {
         oldWidget.track.ref.remoteId != widget.track.ref.remoteId) {
       _localId = null;
       _ingesting = false;
+      _pendingEnsure = null;
       unawaited(_resolveExisting());
     }
   }
@@ -70,29 +72,37 @@ class _RemoteTrackActionsState extends ConsumerState<RemoteTrackActions> {
 
   Future<String?> _ensureLocal() async {
     if (_localId != null) return _localId;
-    if (_ingesting) return null;
+    // Если сведение уже запущено соседним нажатием — ждём тот же Future,
+    // чтобы не глотать быстрый тап по «трём точкам» (BUG-28).
+    final pending = _pendingEnsure;
+    if (pending != null) return pending;
     setState(() => _ingesting = true);
-    try {
-      final ingested = await ref
-          .read(appServicesProvider)
-          .db
-          .tracksDao
-          .ingest(widget.track);
-      _localId = ingested.localTrackId;
-      return _localId;
-    } on Object catch (error) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(AppLocalizations.of(context).dbError('$error')),
-          ),
-        );
+    final future = () async {
+      try {
+        final ingested = await ref
+            .read(appServicesProvider)
+            .db
+            .tracksDao
+            .ingest(widget.track);
+        _localId = ingested.localTrackId;
+        return _localId;
+      } on Object catch (error) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(AppLocalizations.of(context).dbError('$error')),
+            ),
+          );
+        }
+        return null;
+      } finally {
+        _pendingEnsure = null;
+        _ingesting = false;
+        if (mounted) setState(() {});
       }
-      return null;
-    } finally {
-      _ingesting = false;
-      if (mounted) setState(() {});
-    }
+    }();
+    _pendingEnsure = future;
+    return future;
   }
 
   Future<void> _openMenu() async {

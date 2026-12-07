@@ -11,6 +11,8 @@ import '../../../core/sources/source_dto.dart';
 import '../../../l10n/app_localizations.dart';
 import '../../../sources/yandex/yandex_auth.dart';
 import '../../../sources/yandex/yandex_source.dart';
+import '../../../theme/app_motion.dart';
+import '../../../widgets/expressive_cards.dart';
 
 /// Вход по OAuth device flow: показываем код, пользователь подтверждает его на
 /// странице Яндекса, приложение только опрашивает выдачу токена.
@@ -18,7 +20,9 @@ Future<void> showYandexLogin(BuildContext context, WidgetRef ref) =>
     showModalBottomSheet<void>(
       useRootNavigator: true,
       context: context,
+      showDragHandle: true,
       isScrollControlled: true,
+      backgroundColor: Theme.of(context).colorScheme.surfaceContainerHigh,
       builder: (context) => const _YandexLoginSheet(),
     );
 
@@ -133,75 +137,172 @@ class _YandexLoginSheetState extends ConsumerState<_YandexLoginSheet> {
     final l = AppLocalizations.of(context);
     final login = _login;
     final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final radius = Motion.of(context).prefs.corner.radius.clamp(14.0, 22.0);
 
     return SafeArea(
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(20, 16, 20, 24),
+        padding: const EdgeInsets.fromLTRB(20, 4, 20, 20),
         child: Column(
           mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Text(l.authTitle, style: theme.textTheme.titleLarge),
-            const SizedBox(height: 12),
-            if (auth is AuthReady)
-              Text(l.authDone(auth.login))
-            else if (_busy && login == null)
-              Row(
-                children: [
-                  const SizedBox(
-                    width: 16,
-                    height: 16,
-                    child: ExpressiveLoader(),
+            Row(
+              children: [
+                ExpressiveShapeBadge(
+                  size: 42,
+                  lobes: 9,
+                  depth: 0.08,
+                  spin: false,
+                  backgroundColor: scheme.primaryContainer,
+                  child: Icon(
+                    Icons.verified_user_rounded,
+                    size: 20,
+                    color: scheme.onPrimaryContainer,
                   ),
-                  const SizedBox(width: 12),
-                  Text(l.authRequestingCode),
-                ],
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Text(
+                    l.authTitle,
+                    style: theme.textTheme.titleLarge?.copyWith(
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 14),
+            if (auth is AuthReady)
+              Container(
+                padding: const EdgeInsets.all(14),
+                decoration: BoxDecoration(
+                  color: scheme.primaryContainer.withValues(alpha: 0.65),
+                  borderRadius: BorderRadius.circular(radius),
+                ),
+                child: Row(
+                  children: [
+                    Icon(Icons.check_circle_rounded, color: scheme.primary),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Text(
+                        l.authDone(auth.login),
+                        style: theme.textTheme.bodyMedium?.copyWith(
+                          color: scheme.onPrimaryContainer,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              )
+            else if (_busy && login == null)
+              Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 14,
+                  vertical: 14,
+                ),
+                decoration: BoxDecoration(
+                  color: expressiveSheetCardColor(scheme),
+                  borderRadius: BorderRadius.circular(radius),
+                ),
+                child: Row(
+                  children: [
+                    const SizedBox(
+                      width: 22,
+                      height: 22,
+                      child: ExpressiveLoader(),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Text(
+                        l.authRequestingCode,
+                        style: theme.textTheme.bodyMedium,
+                      ),
+                    ),
+                  ],
+                ),
               )
             else if (login != null) ...[
-              Text(l.authCodeIntro, style: theme.textTheme.bodyMedium),
+              Text(
+                l.authCodeIntro,
+                style: theme.textTheme.bodyMedium?.copyWith(
+                  color: scheme.onSurfaceVariant,
+                ),
+              ),
               const SizedBox(height: 12),
               _CodeTile(
                 code: login.userCode,
+                radius: radius,
                 onCopy: () => _copyCode(login.userCode),
               ),
               const SizedBox(height: 12),
-              SizedBox(
-                width: double.infinity,
-                child: FilledButton.icon(
-                  onPressed: () => _openVerification(login),
-                  icon: const Icon(Icons.open_in_new),
-                  label: Text(l.authOpenPage),
+              FilledButton.icon(
+                onPressed: () => _openVerification(login),
+                icon: const Icon(Icons.open_in_new_rounded),
+                label: Text(l.authOpenPage),
+              ),
+              const SizedBox(height: 8),
+              Text(
+                login.verificationUri.toString(),
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: scheme.onSurfaceVariant,
                 ),
               ),
               const SizedBox(height: 6),
               Text(
-                login.verificationUri.toString(),
+                l.authWaitingCode,
                 style: theme.textTheme.bodySmall?.copyWith(
-                  color: theme.colorScheme.onSurfaceVariant,
+                  color: scheme.primary,
+                  fontWeight: FontWeight.w600,
                 ),
               ),
-              const SizedBox(height: 8),
-              Text(l.authWaitingCode),
             ],
             if (_error != null) ...[
               const SizedBox(height: 12),
-              Text(_error!, style: TextStyle(color: theme.colorScheme.error)),
+              Container(
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: scheme.errorContainer.withValues(alpha: 0.72),
+                  borderRadius: BorderRadius.circular(radius),
+                ),
+                child: Row(
+                  children: [
+                    Icon(
+                      Icons.error_outline_rounded,
+                      size: 18,
+                      color: scheme.onErrorContainer,
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        _error!,
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: scheme.onErrorContainer,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
             ],
             const SizedBox(height: 16),
             Row(
               children: [
-                FilledButton.tonal(
+                FilledButton.tonalIcon(
                   onPressed: (_busy && login == null) ? null : _start,
-                  child: Text(l.authRetry),
+                  icon: const Icon(Icons.refresh_rounded, size: 18),
+                  label: Text(l.authRetry),
                 ),
                 const Spacer(),
                 if (auth is AuthReady)
-                  TextButton(
+                  OutlinedButton.icon(
                     onPressed: () async {
                       await ref.read(yandexSourceProvider)?.signOut();
                       if (context.mounted) Navigator.of(context).pop();
                     },
-                    child: Text(l.authSignOut),
+                    icon: const Icon(Icons.logout_rounded, size: 18),
+                    label: Text(l.authSignOut),
                   ),
               ],
             ),
@@ -214,22 +315,33 @@ class _YandexLoginSheetState extends ConsumerState<_YandexLoginSheet> {
 
 /// Код крупно и по тапу копируется — с телефона его иначе не перенести.
 class _CodeTile extends StatelessWidget {
-  const _CodeTile({required this.code, required this.onCopy});
+  const _CodeTile({
+    required this.code,
+    required this.radius,
+    required this.onCopy,
+  });
 
   final String code;
+  final double radius;
   final VoidCallback onCopy;
 
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     return Material(
-      color: scheme.secondaryContainer,
-      borderRadius: BorderRadius.circular(12),
+      color: expressiveSheetCardColor(scheme),
+      borderRadius: BorderRadius.circular(radius),
+      clipBehavior: Clip.antiAlias,
       child: InkWell(
-        borderRadius: BorderRadius.circular(12),
         onTap: onCopy,
-        child: Padding(
+        child: Container(
           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(radius),
+            border: Border.all(
+              color: scheme.primary.withValues(alpha: 0.35),
+            ),
+          ),
           child: Row(
             children: [
               Expanded(
@@ -237,12 +349,23 @@ class _CodeTile extends StatelessWidget {
                   code,
                   style: Theme.of(context).textTheme.headlineSmall?.copyWith(
                     letterSpacing: 6,
-                    fontWeight: FontWeight.w600,
-                    color: scheme.onSecondaryContainer,
+                    fontWeight: FontWeight.w700,
+                    color: scheme.onSurface,
                   ),
                 ),
               ),
-              Icon(Icons.copy_rounded, color: scheme.onSecondaryContainer),
+              Container(
+                padding: const EdgeInsets.all(8),
+                decoration: BoxDecoration(
+                  color: scheme.primaryContainer,
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Icon(
+                  Icons.copy_rounded,
+                  size: 18,
+                  color: scheme.onPrimaryContainer,
+                ),
+              ),
             ],
           ),
         ),

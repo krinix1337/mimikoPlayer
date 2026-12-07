@@ -45,26 +45,46 @@ class HistoryDao {
     return row?.playedAt;
   }
 
-  /// Треки, которые действительно слушали (не пролистали в первые секунды):
-  /// волна не предлагает их снова сразу после запуска.
-  /// [minPlayedMs] — сколько трек должен был играть, чтобы считаться
-  /// услышанным. Волне хватает и нескольких секунд: пропущенный трек тоже
-  /// не должен возвращаться после перезапуска или смены режима.
+  /// Треки, которые уже звучали или были пропущены вручную: волна не
+  /// предлагает их снова сразу после запуска. Группируем по `local_track_id`,
+  /// чтобы частые повторы одного трека не вытесняли остальные из [limit].
   Future<Set<String>> recentlyHeardIds({
     int limit = 150,
     int minPlayedMs = 20000,
   }) async {
+    final rows = await _db.customSelect(
+      '''
+      SELECT local_track_id, MAX(played_at) AS last_at
+      FROM history
+      WHERE completed = 1 OR played_ms >= ? OR skip_reason = 'manual'
+      GROUP BY local_track_id
+      ORDER BY last_at DESC
+      LIMIT ?
+      ''',
+      variables: [Variable<int>(minPlayedMs), Variable<int>(limit)],
+      readsFrom: {_db.history},
+    ).get();
+    return {for (final row in rows) row.read<String>('local_track_id')};
+  }
+
+  /// Последние события прослушивания для локального обучения волны
+  /// (отбор затравок SoundCloud и исключение быстрых пропусков).
+  Future<List<WaveHistorySignal>> recentWaveSignals({int limit = 80}) async {
     final rows =
         await (_db.select(_db.history)
-              ..where(
-                (t) =>
-                    t.completed.equals(true) |
-                    t.playedMs.isBiggerOrEqualValue(minPlayedMs),
-              )
               ..orderBy([(t) => OrderingTerm.desc(t.playedAt)])
               ..limit(limit))
             .get();
-    return {for (final row in rows) row.localTrackId};
+    return [
+      for (final row in rows)
+        WaveHistorySignal(
+          localTrackId: row.localTrackId,
+          source: row.source,
+          playedMs: row.playedMs,
+          completed: row.completed,
+          skipReason: row.skipReason,
+        ),
+    ];
   }
 
   Future<List<HistoryData>> recent({int limit = 100}) =>
@@ -72,4 +92,21 @@ class HistoryDao {
             ..orderBy([(t) => OrderingTerm.desc(t.playedAt)])
             ..limit(limit))
           .get();
+}
+
+/// Запись об одном прослушивании для алгоритмов подбора волны.
+final class WaveHistorySignal {
+  const WaveHistorySignal({
+    required this.localTrackId,
+    required this.source,
+    required this.playedMs,
+    required this.completed,
+    this.skipReason,
+  });
+
+  final String localTrackId;
+  final String source;
+  final int playedMs;
+  final bool completed;
+  final String? skipReason;
 }

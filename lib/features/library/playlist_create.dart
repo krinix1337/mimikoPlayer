@@ -9,6 +9,7 @@ import '../../app_providers.dart';
 import '../../core/sources/source_id.dart';
 import '../../l10n/app_localizations.dart';
 import '../../widgets/connected_button_group.dart';
+import '../../widgets/expressive_cards.dart';
 import '../../widgets/track_cover.dart';
 import 'playlist_cover.dart';
 
@@ -40,6 +41,7 @@ Future<PlaylistDraft?> showCreatePlaylistSheet(
   useSafeArea: true,
   useRootNavigator: true,
   showDragHandle: true,
+  backgroundColor: Theme.of(context).colorScheme.surfaceContainerHigh,
   builder: (_) => const _CreatePlaylistSheet(),
 );
 
@@ -170,8 +172,13 @@ class _CreatePlaylistSheetState extends ConsumerState<_CreatePlaylistSheet> {
                         width: 84,
                         height: 84,
                         decoration: BoxDecoration(
-                          color: scheme.surfaceContainerHigh,
+                          color: expressiveSheetCardColor(scheme),
                           borderRadius: BorderRadius.circular(18),
+                          border: Border.all(
+                            color: scheme.outlineVariant.withValues(
+                              alpha: 0.35,
+                            ),
+                          ),
                         ),
                         child: Icon(
                           Icons.add_photo_alternate_outlined,
@@ -191,10 +198,18 @@ class _CreatePlaylistSheetState extends ConsumerState<_CreatePlaylistSheet> {
                     labelText: l.playlistName,
                     hintText: l.playlistNameHint,
                     filled: true,
-                    fillColor: scheme.surfaceContainerHigh,
+                    fillColor: expressiveSheetCardColor(scheme),
                     border: OutlineInputBorder(
                       borderRadius: BorderRadius.circular(16),
-                      borderSide: BorderSide.none,
+                      borderSide: BorderSide(
+                        color: scheme.outlineVariant.withValues(alpha: 0.35),
+                      ),
+                    ),
+                    enabledBorder: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(16),
+                      borderSide: BorderSide(
+                        color: scheme.outlineVariant.withValues(alpha: 0.35),
+                      ),
                     ),
                   ),
                 ),

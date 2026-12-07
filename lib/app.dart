@@ -8,6 +8,7 @@ import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'app_providers.dart';
+import 'app_services.dart';
 import 'core/links/yandex_playlist_link.dart';
 import 'core/prefs/prefs.dart';
 import 'core/sources/source_dto.dart';
@@ -21,6 +22,7 @@ import 'theme/app_motion.dart';
 import 'theme/blur_settings.dart';
 import 'theme/app_theme.dart';
 import 'theme/keyboard_theme.dart';
+import 'widgets/expressive_shapes.dart';
 
 class MimikoApp extends ConsumerStatefulWidget {
   const MimikoApp({super.key});
@@ -35,6 +37,10 @@ class _MimikoAppState extends ConsumerState<MimikoApp>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    AppServices.onLateStartupPrefs = (loaded) {
+      if (mounted) ref.read(prefsProvider.notifier).adoptStartup(loaded);
+    };
+    ref.read(prefsProvider.notifier).adoptStartup(initialPrefs);
     // Ссылка, которой поделились: холодный старт забираем один раз, горячий
     // приходит колбэком из уже открытой активности.
     MimikoPlatform.onSharedLink(_openSharedLink);
@@ -125,6 +131,7 @@ class _MimikoAppState extends ConsumerState<MimikoApp>
 
   @override
   void dispose() {
+    AppServices.onLateStartupPrefs = null;
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
@@ -216,7 +223,11 @@ class _MimikoAppState extends ConsumerState<MimikoApp>
                 delayed: prefs.animations != AnimationsSpeed.off,
                 // Стеклянные панели делят один снимок подложки: раньше каждая
                 // снимала экран отдельно, и GPU не укладывался в кадр на 120 Гц.
-                child: BackdropGroup(child: child ?? const SizedBox()),
+                child: CookieSpinScope(
+                  enabled: prefs.spinCookies,
+                  speed: prefs.animations,
+                  child: BackdropGroup(child: child ?? const SizedBox()),
+                ),
               ),
               _LaunchSplash(
                 enabled: prefs.animations != AnimationsSpeed.off,
@@ -256,8 +267,8 @@ class AppRoot extends StatelessWidget {
 }
 
 /// Длина заставки запуска; интерфейс начинает проявляться на её спаде.
-const _kSplashMs = 1150;
-const _kRevealDelayMs = 640;
+const _kSplashMs = 700;
+const _kRevealDelayMs = 280;
 
 /// Вход в интерфейс по M3: из-под уходящей заставки экран мягко поднимается,
 /// проявляется и дорастает до полного размера (emphasized decelerate).

@@ -1,13 +1,14 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
 import '../../../app_providers.dart';
 import '../../../core/content/remix_filter.dart';
+import '../../../core/logging/app_logger.dart';
 import '../../../core/prefs/prefs.dart';
-import '../../../features/downloads/download_service.dart';
-import '../../../features/library/library_actions.dart';
-import '../../../features/player/player_snapshot.dart';
+import '../../../features/library/ui/track_like_action.dart';
 import '../../../l10n/app_localizations.dart';
 import '../../../router/player_launch.dart';
 import '../../../router/routes.dart';
@@ -16,19 +17,36 @@ import '../../../theme/app_motion.dart';
 import '../../../theme/blur_settings.dart';
 import '../../../wave_providers.dart';
 import '../../../widgets/expressive_shapes.dart';
+import '../../../widgets/feedback_icon.dart';
 import '../../../widgets/pressable.dart';
-import '../../../widgets/select_pill.dart';
 import '../../../widgets/track_cover.dart';
 import '../wave_mode_label.dart';
 import '../../../widgets/expressive_loader.dart';
 
 /// Главная: живой цвет волны во весь экран, крупное название, круглая кнопка
 /// запуска и пилюля «что играет».
-class HomeScreen extends ConsumerWidget {
+class HomeScreen extends ConsumerStatefulWidget {
   const HomeScreen({super.key});
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<HomeScreen> createState() => _HomeScreenState();
+}
+
+class _HomeScreenState extends ConsumerState<HomeScreen> {
+  bool _startingWave = false;
+
+  Future<void> _onStartPressed() async {
+    if (_startingWave) return;
+    setState(() => _startingWave = true);
+    try {
+      await startWave(ref);
+    } finally {
+      if (mounted) setState(() => _startingWave = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final l = AppLocalizations.of(context);
     final title = ref.watch(waveStationTitleProvider);
@@ -54,6 +72,11 @@ class HomeScreen extends ConsumerWidget {
     final contextTitle = !played.$2 && played.$3 && played.$1.isNotEmpty
         ? played.$1
         : null;
+    final resolving = ref.watch(
+      playerSnapshotProviderValue.select(
+        (s) => s.resolving && s.current == null,
+      ),
+    );
     final wave = ref.watch(waveTracksProvider);
     // select: без него весь экран перестраивался на каждый тик позиции.
     final nowPlaying = ref.watch(
@@ -83,7 +106,7 @@ class HomeScreen extends ConsumerWidget {
           if (prefs.homeBackground != HomeBackground.cover)
             ColorBlobs(
               colors: [scheme.primary, scheme.tertiary, scheme.secondary],
-              speed: motion.enabled ? 1 : 0,
+              speed: motion.enabled && !prefs.reducedEffects ? 1 : 0,
             ),
           if (prefs.homeBackground != HomeBackground.blobs)
             BlurredCover(
@@ -156,7 +179,8 @@ class HomeScreen extends ConsumerWidget {
                           (final mode?, _, _) => Center(
                             child: _WaveModePill(
                               label: mode,
-                              onClear: () => _resetWaveMode(context, ref),
+                              onClear: () =>
+                                  _resetWaveMode(context, contextTitle != null),
                             ),
                           ),
                           (null, final playing?, _) => Center(
@@ -184,9 +208,9 @@ class HomeScreen extends ConsumerWidget {
                 ),
                 const Spacer(),
                 _WaveStage(
-                  busy: wave.isLoading,
+                  busy: wave.isLoading || resolving || _startingWave,
                   cover: cover,
-                  onStart: () => startWave(ref),
+                  onStart: _onStartPressed,
                 ),
                 const SizedBox(height: 16),
                 _WaveControls(
@@ -203,7 +227,7 @@ class HomeScreen extends ConsumerWidget {
     );
   }
 
-  static Future<void> _backToMyVibe(WidgetRef ref) async {
+  Future<void> _backToMyVibe(WidgetRef ref) async {
     ref.read(stationProvider.notifier).select(WaveStationIds.myVibe);
     ref.invalidate(waveTracksProvider);
     if (ref.read(playerSnapshotProviderValue).isRadio) {
@@ -211,27 +235,48 @@ class HomeScreen extends ConsumerWidget {
     }
   }
 
-  static Future<void> _resetWaveMode(
+  Future<void> _resetWaveMode(
     BuildContext context,
-    WidgetRef ref,
+    bool hasNonRadioContext,
   ) async {
     final source = ref.read(yandexSourceProvider);
     if (source == null) return;
-    await ref.read(prefsProvider.notifier).setWaveSoundCloud(false);
+    final previousSettings = ref.read(waveSettingsProvider).value;
+    final previousSoundCloud = ref.read(prefsProvider).waveSoundCloud;
+    final messenger = ScaffoldMessenger.of(context);
+    final rejectedNote = AppLocalizations.of(context).waveRejectedNote;
+
+    AppLogger.instance.info(
+      'волна: мгновенный сброс режима (context=$hasNonRadioContext)',
+    );
+    // Сбрасываем оба состояния синхронно до сетевого запроса: пилюля гаснет
+    // в 0 мс и не мигает 1 секунду старым текстом (BUG-31).
+    unawaited(ref.read(prefsProvider.notifier).setWaveSoundCloud(false));
+    ref
+        .read(waveSettingsProvider.notifier)
+        .setOptimistic(const WaveSettings());
+    if (hasNonRadioContext) {
+      unawaited(ref.read(playbackControllerProvider).stop());
+    }
+    ref.invalidate(waveTracksProvider);
+
     final ok = await source.station.saveSettings(
       WaveStationIds.myVibe,
       const WaveSettings(),
     );
-    if (!context.mounted) return;
     if (!ok) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(AppLocalizations.of(context).waveRejectedNote)),
+      unawaited(
+        ref.read(prefsProvider.notifier).setWaveSoundCloud(previousSoundCloud),
       );
+      ref.read(waveSettingsProvider.notifier).setOptimistic(previousSettings);
+      if (mounted) {
+        messenger
+          ..hideCurrentSnackBar()
+          ..showSnackBar(SnackBar(content: Text(rejectedNote)));
+      }
       return;
     }
-    ref.invalidate(waveSettingsProvider);
-    ref.invalidate(waveTracksProvider);
-    if (ref.read(playerSnapshotProviderValue).isRadio) {
+    if (mounted && ref.read(playerSnapshotProviderValue).isRadio) {
       await startWave(ref);
     }
   }
@@ -548,40 +593,14 @@ class _WaveControls extends ConsumerWidget {
                   : Icons.favorite_outline_rounded,
               tooltip: liked ? l.commonUnlike : l.commonLike,
               active: liked,
-              onTap: () => _toggleLike(context, ref, current, liked),
+              feedbackKind: FeedbackAnimKind.like,
+              itemKey: current.localTrackId,
+              onTap: () => toggleCurrentTrackLike(context, ref, current, liked),
             ),
           ],
         ],
       ),
     );
-  }
-
-  Future<void> _toggleLike(
-    BuildContext context,
-    WidgetRef ref,
-    NowPlaying current,
-    bool liked,
-  ) async {
-    final l = AppLocalizations.of(context);
-    final services = ref.read(appServicesProvider);
-    final downloader = ref.read(downloadControllerProvider.notifier);
-    final controller = ref.read(playbackControllerProvider);
-    final next = liked ? 0 : 1;
-
-    await LibraryActions(services).setFeedback(current.localTrackId, next);
-    if (next == 1) {
-      await downloader.trackLiked(current.localTrackId);
-    }
-    await controller.refreshLikedState();
-    if (!ref.context.mounted) return;
-    ref.invalidate(collectionProvider);
-    if (context.mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(next == 1 ? l.waveLikeAdded : l.waveLikeRemoved),
-        ),
-      );
-    }
   }
 }
 
@@ -620,6 +639,8 @@ class _RoundAction extends StatelessWidget {
     this.active = false,
     this.primary = false,
     this.round = true,
+    this.feedbackKind,
+    this.itemKey,
   });
 
   final IconData icon;
@@ -632,11 +653,18 @@ class _RoundAction extends StatelessWidget {
 
   /// Круг; иначе скруглённый квадрат — play на паузе, как в плеере M3.
   final bool round;
+  final FeedbackAnimKind? feedbackKind;
+  final Object? itemKey;
 
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final motion = Motion.of(context);
+    final iconColor = primary
+        ? scheme.onPrimary
+        : active
+        ? scheme.primary
+        : scheme.onSurface;
     return Tooltip(
       message: tooltip,
       child: PressableScale(
@@ -655,14 +683,17 @@ class _RoundAction extends StatelessWidget {
                 : scheme.surfaceContainerHighest.withValues(alpha: 0.72),
             borderRadius: BorderRadius.circular(round ? 28 : 16),
           ),
-          child: MorphIcon(
-            icon,
-            size: 28,
-            color: primary
-                ? scheme.onPrimary
-                : active
-                ? scheme.primary
-                : scheme.onSurface,
+          child: Center(
+            child: feedbackKind != null
+                ? FeedbackIcon(
+                    icon: icon,
+                    kind: feedbackKind!,
+                    active: active,
+                    itemKey: itemKey,
+                    size: 28,
+                    color: iconColor,
+                  )
+                : MorphIcon(icon, size: 28, color: iconColor),
           ),
         ),
       ),
@@ -709,10 +740,31 @@ class _WaveSettingsSheetState extends ConsumerState<_WaveSettingsSheet> {
   @override
   void initState() {
     super.initState();
-    // Лист всегда открывается на «обычной волне»: настройки на сервере могли
-    // остаться от другого клиента, и показывать их выбранными нечестно.
-    _page = _ring;
+    final current = ref.read(waveSettingsProvider).value;
+    final sc = ref.read(prefsProvider).waveSoundCloud;
+    _page = _ring + _activeModeIndex(current, sc);
     _loaded = true;
+  }
+
+  static int _activeModeIndex(WaveSettings? s, bool soundCloud) {
+    if (soundCloud) return 1;
+    return switch (s?.diversity) {
+      'favorite' => 2,
+      'discover' => 3,
+      'popular' => 4,
+      _ => switch (s?.moodEnergy) {
+        'active' => 5,
+        'fun' => 6,
+        'calm' => 7,
+        'sad' => 8,
+        _ => switch (s?.language) {
+          'russian' => 9,
+          'not-russian' => 10,
+          'without-words' => 11,
+          _ => 0,
+        },
+      },
+    };
   }
 
   @override
@@ -861,12 +913,34 @@ class _WaveSettingsSheetState extends ConsumerState<_WaveSettingsSheet> {
             Row(
               children: [
                 Expanded(
-                  // Крупная кнопка-пилюля M3 Expressive.
+                  flex: 2,
+                  child: OutlinedButton(
+                    style: OutlinedButton.styleFrom(
+                      minimumSize: const Size.fromHeight(50),
+                      shape: const StadiumBorder(),
+                      side: BorderSide(
+                        color: theme.colorScheme.outlineVariant.withValues(
+                          alpha: 0.65,
+                        ),
+                      ),
+                      textStyle: theme.textTheme.labelLarge?.copyWith(
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    onPressed: () => Navigator.of(context).pop(),
+                    child: Text(l.waveClose),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  flex: 3,
                   child: FilledButton.icon(
                     style: FilledButton.styleFrom(
-                      minimumSize: const Size.fromHeight(56),
+                      minimumSize: const Size.fromHeight(50),
                       shape: const StadiumBorder(),
-                      textStyle: Theme.of(context).textTheme.titleMedium,
+                      textStyle: theme.textTheme.titleMedium?.copyWith(
+                        fontWeight: FontWeight.w700,
+                      ),
                     ),
                     onPressed: _loaded && !_saving
                         ? () => _start(selected)
@@ -877,14 +951,9 @@ class _WaveSettingsSheetState extends ConsumerState<_WaveSettingsSheet> {
                             height: 16,
                             child: ExpressiveLoader(),
                           )
-                        : const Icon(Icons.play_arrow_rounded, size: 26),
+                        : const Icon(Icons.play_arrow_rounded, size: 22),
                     label: Text(l.waveListen),
                   ),
-                ),
-                const SizedBox(width: 8),
-                TextButton(
-                  onPressed: () => Navigator.of(context).pop(),
-                  child: Text(l.waveClose),
                 ),
               ],
             ),
@@ -915,10 +984,12 @@ class _WaveSettingsSheetState extends ConsumerState<_WaveSettingsSheet> {
       });
       return;
     }
+    ref
+        .read(waveSettingsProvider.notifier)
+        .setOptimistic(option.settings);
     await ref.read(prefsProvider.notifier).setWaveSoundCloud(option.soundCloud);
     if (!mounted) return;
     ref.read(stationProvider.notifier).select(WaveStationIds.myVibe);
-    ref.invalidate(waveSettingsProvider);
     ref.invalidate(waveTracksProvider);
     final started = await startWave(ref);
     if (!mounted) return;
@@ -962,50 +1033,169 @@ class _RemixFilterBlock extends ConsumerWidget {
     final enabled = ref.watch(prefsProvider.select((p) => p.remixFilter));
     final notifier = ref.read(prefsProvider.notifier);
 
-    // Спокойная карточка без перекраски целиком: выбор виден по самим
-    // пилюлям, а не по фону блока, который раньше мигал оттенком.
     return Container(
-      padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
+      padding: const EdgeInsets.fromLTRB(14, 12, 14, 14),
       decoration: BoxDecoration(
-        color: scheme.surfaceContainerLow,
-        borderRadius: BorderRadius.circular(24),
+        color: scheme.surfaceContainer,
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(
+          color: scheme.outlineVariant.withValues(alpha: 0.28),
+        ),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(l.remixFilterTitle, style: theme.textTheme.titleMedium),
-          const SizedBox(height: 2),
-          AnimatedSwitcher(
-            duration: const Duration(milliseconds: 200),
-            child: Text(
-              enabled.isEmpty
-                  ? l.remixFilterOff
-                  : l.remixFilterOn(enabled.length),
-              key: ValueKey(enabled.length),
-              style: theme.textTheme.bodySmall?.copyWith(
-                color: scheme.onSurfaceVariant,
-              ),
-            ),
-          ),
-          const SizedBox(height: 12),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
+          Row(
             children: [
-              for (final kind in RemixKind.values)
-                SelectPill(
-                  icon: _icon(kind),
-                  label: _label(l, kind),
-                  selected: enabled.contains(kind),
-                  onTap: () => notifier.setRemixFilter(
-                    enabled.contains(kind)
-                        ? {...enabled.where((k) => k != kind)}
-                        : {...enabled, kind},
+              Icon(
+                Icons.filter_alt_outlined,
+                size: 17,
+                color: scheme.primary,
+              ),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  l.remixFilterTitle,
+                  style: theme.textTheme.titleSmall?.copyWith(
+                    fontWeight: FontWeight.w700,
                   ),
                 ),
+              ),
+              Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 3,
+                ),
+                decoration: BoxDecoration(
+                  color: enabled.isEmpty
+                      ? scheme.surfaceContainerHighest
+                      : scheme.primaryContainer,
+                  borderRadius: BorderRadius.circular(100),
+                ),
+                child: Text(
+                  enabled.isEmpty
+                      ? l.blurOff
+                      : '${enabled.length}/${RemixKind.values.length}',
+                  style: theme.textTheme.labelSmall?.copyWith(
+                    fontWeight: FontWeight.w700,
+                    color: enabled.isEmpty
+                        ? scheme.onSurfaceVariant
+                        : scheme.onPrimaryContainer,
+                  ),
+                ),
+              ),
+              if (enabled.isNotEmpty) ...[
+                const SizedBox(width: 4),
+                InkWell(
+                  borderRadius: BorderRadius.circular(100),
+                  onTap: () => notifier.setRemixFilter(const {}),
+                  child: Padding(
+                    padding: const EdgeInsets.all(4),
+                    child: Icon(
+                      Icons.close_rounded,
+                      size: 16,
+                      color: scheme.onSurfaceVariant,
+                    ),
+                  ),
+                ),
+              ],
             ],
           ),
+          const SizedBox(height: 10),
+          for (var i = 0; i < RemixKind.values.length; i += 2) ...[
+            if (i > 0) const SizedBox(height: 8),
+            Row(
+              children: [
+                for (var col = 0; col < 2; col++) ...[
+                  if (col > 0) const SizedBox(width: 8),
+                  if (i + col < RemixKind.values.length)
+                    Expanded(
+                      child: Builder(
+                        builder: (_) {
+                          final kind = RemixKind.values[i + col];
+                          return _RemixChip(
+                            icon: _icon(kind),
+                            label: _label(l, kind),
+                            selected: enabled.contains(kind),
+                            onTap: () => notifier.setRemixFilter(
+                              enabled.contains(kind)
+                                  ? {...enabled.where((k) => k != kind)}
+                                  : {...enabled, kind},
+                            ),
+                          );
+                        },
+                      ),
+                    )
+                  else
+                    const Spacer(),
+                ],
+              ],
+            ),
+          ],
         ],
+      ),
+    );
+  }
+}
+
+class _RemixChip extends StatelessWidget {
+  const _RemixChip({
+    required this.icon,
+    required this.label,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final IconData icon;
+  final String label;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final motion = Motion.of(context);
+    final bg = selected
+        ? scheme.primaryContainer
+        : scheme.surfaceContainerHighest.withValues(alpha: 0.7);
+    final fg = selected ? scheme.onPrimaryContainer : scheme.onSurfaceVariant;
+
+    return PressableScale(
+      minScale: 0.94,
+      onTap: onTap,
+      child: AnimatedContainer(
+        duration: motion.micro(180),
+        curve: Curves.easeOutCubic,
+        height: 40,
+        padding: const EdgeInsets.symmetric(horizontal: 10),
+        decoration: BoxDecoration(
+          color: bg,
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(
+            color: selected
+                ? scheme.primary.withValues(alpha: 0.45)
+                : scheme.outlineVariant.withValues(alpha: 0.25),
+          ),
+        ),
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Icon(icon, size: 15, color: fg),
+            const SizedBox(width: 5),
+            Flexible(
+              child: Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: theme.textTheme.labelMedium?.copyWith(
+                  color: fg,
+                  fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                ),
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -1078,13 +1268,15 @@ class _ModeCard extends StatelessWidget {
                 child: Column(
                   mainAxisAlignment: MainAxisAlignment.center,
                   children: [
-                    ClipPath(
-                      clipper: CookieClipper(lobes: 8, depth: 0.08 * focus),
-                      child: Container(
-                        width: 42,
-                        height: 42,
-                        color: option.color,
-                        child: Icon(option.icon, size: 22, color: Colors.white),
+                    RepaintBoundary(
+                      child: ClipPath(
+                        clipper: CookieClipper(lobes: 8, depth: 0.08 * focus),
+                        child: Container(
+                          width: 42,
+                          height: 42,
+                          color: option.color,
+                          child: Icon(option.icon, size: 22, color: Colors.white),
+                        ),
                       ),
                     ),
                     child!,

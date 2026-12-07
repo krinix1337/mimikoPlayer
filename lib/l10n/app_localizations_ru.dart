@@ -1652,7 +1652,7 @@ class AppLocalizationsRu extends AppLocalizations {
 
   @override
   String get spinCookiesNote =>
-      'Фигуры у иконок на главной настроек медленно крутятся';
+      'Фигурные подложки иконок в приложении медленно крутятся';
 
   @override
   String get statsTitle => 'Статистика';
@@ -1783,4 +1783,169 @@ class AppLocalizationsRu extends AppLocalizations {
   String trackListCopied(int count) {
     return 'Скопировано треков: $count';
   }
+
+  @override
+  String get albumsEmpty =>
+      'Понравившихся альбомов пока нет.\nНажмите сердечко на странице альбома.';
+
+  @override
+  String get albumLikeAdded => 'Альбом добавлен в коллекцию';
+
+  @override
+  String get albumLikeRemoved => 'Альбом убран из коллекции';
+
+  @override
+  String get filterAll => 'Все';
+
+  @override
+  String get playlistsOwnTab => 'Мои плейлисты';
+
+  @override
+  String get playlistsLikedTab => 'Понравившиеся';
+
+  @override
+  String get playlistsLikedAlbumsSection => 'Понравившиеся альбомы';
+
+  @override
+  String get artistActionHide => 'Скрыть';
+
+  @override
+  String get artistActionShow => 'Показать';
+
+  @override
+  String get collectionEmptyLikedPlaylists =>
+      'Понравившихся плейлистов пока нет.';
+
+  @override
+  String get collectionEmptyOwnPlaylists => 'Своих плейлистов пока нет.';
+
+  @override
+  String get playlistEmpty => 'В плейлисте пока нет треков.';
+
+  @override
+  String get reducedEffects => 'Лёгкая графика';
+
+  @override
+  String get reducedEffectsNote =>
+      'Отключает живое размытие панелей и фон-пятна ради стабильных кадров на слабых телефонах';
+
+  @override
+  String get miniPlayerProgress => 'Прогресс в мини-плеере';
+
+  @override
+  String get miniPlayerProgressNote =>
+      'Мягкая полоса времени внутри нижней капсулы плеера';
+
+  @override
+  String get lyricsAlign => 'Выравнивание текста';
+
+  @override
+  String get lyricsAlignStart => 'По левому краю';
+
+  @override
+  String get lyricsAlignCenter => 'По центру';
+
+  @override
+  String get lyricsFillStyle => 'Подсветка строки';
+
+  @override
+  String get lyricsFillSweep => 'Волна по словам';
+
+  @override
+  String get lyricsFillGlow => 'Сияние';
+
+  @override
+  String get lyricsFillHighlight => 'Акцент строки';
+
+  @override
+  String get lyricsSpacing => 'Интервал строк';
+
+  @override
+  String get lyricsSpacingCompact => 'Плотнее';
+
+  @override
+  String get lyricsSpacingNormal => 'Обычный';
+
+  @override
+  String get lyricsSpacingRelaxed => 'Свободнее';
+
+  @override
+  String get lyricsBlurBg => 'Размытая обложка на фоне';
+
+  @override
+  String get lyricsBlurBgNote =>
+      'Тональное сияние обложки под текстом; без него контраст выше';
+
+  @override
+  String get lyricsPreviewLine1 => 'Ночной город зажигает огни';
+
+  @override
+  String get lyricsPreviewLine2 => 'Звучит любимый трек на повторе';
+
+  @override
+  String get lyricsPreviewLine3 => 'И ритм уносит прямо в рассвет';
+
+  @override
+  String get lyricsSyncOffset => 'Сдвиг таймингов';
+
+  @override
+  String get lyricsSyncReset => 'Сброс';
+
+  @override
+  String get importQuickLinkTitle => 'Быстрый перенос по ссылке';
+
+  @override
+  String get importPaste => 'Вставить';
+
+  @override
+  String get importRecentPlaylists => 'Перенесённые и локальные';
+
+  @override
+  String get importOtherSpotifyNote =>
+      'Подбор треков в Яндексе с запасным поиском в SoundCloud';
+
+  @override
+  String get logsEmpty => 'Пока пусто';
+
+  @override
+  String get logsFilterWarn => 'Предупреждения';
+
+  @override
+  String get logsFilterError => 'Ошибки';
+
+  @override
+  String get logsEmptyFiltered => 'Нет записей по фильтру';
+
+  @override
+  String get logsClearTooltip => 'Очистить';
+
+  @override
+  String get logsCopyAll => 'Скопировать';
+
+  @override
+  String get logsCopied => 'Логи скопированы';
+
+  @override
+  String get detailsMainSection => 'Основное';
+
+  @override
+  String get detailsFileSection => 'Звук и файл';
+
+  @override
+  String get detailsIdsSection => 'Идентификаторы';
+
+  @override
+  String detailsCopied(String label) {
+    return '$label: скопировано';
+  }
+
+  @override
+  String get importOtherMethods => 'Другие способы';
+
+  @override
+  String get importLinkEmpty => 'Вставьте ссылку на открытый плейлист';
+
+  @override
+  String get importSyncYandexHint =>
+      'Подтянуть ваши плейлисты и альбомы из аккаунта';
 }

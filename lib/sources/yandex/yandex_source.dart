@@ -15,6 +15,8 @@ import 'yandex_dto.dart';
 import 'yandex_station.dart';
 import 'yandex_stream.dart';
 
+export '../../core/sources/source_dto.dart' show AlbumBrief;
+
 /// Я.Музыка как источник: поиск, метаданные, поток, лайки, плейлисты, волна.
 class YandexSource implements MusicSource {
   YandexSource({YandexApi? api}) : _api = api ?? YandexApi();
@@ -155,6 +157,7 @@ class YandexSource implements MusicSource {
 
   int lastDislikesExpected = 0;
   bool lastDislikesOk = false;
+  bool lastAlbumsOk = false;
   int _lastLibraryExpected = 0;
   bool _lastLibraryOk = false;
 
@@ -228,6 +231,10 @@ class YandexSource implements MusicSource {
               YandexDto.coverFrom(playlist['cover']) ??
               YandexDto.coverUrl(playlist['coverUri']),
           isSystem: playlist['type'] != null && '${playlist['type']}' != 'user',
+          playlistKind:
+              playlist['type'] != null && '${playlist['type']}' != 'user'
+              ? 'system'
+              : 'user',
         ),
     ];
   }
@@ -254,6 +261,7 @@ class YandexSource implements MusicSource {
               YandexDto.coverFrom(playlist['cover']) ??
               YandexDto.coverUrl(playlist['coverUri']),
           isSystem: true,
+          playlistKind: 'liked',
         ),
       );
     }
@@ -285,6 +293,16 @@ class YandexSource implements MusicSource {
     // При сетевом отказе импорт не заменяет локальный плейлист пустотой.
     if (tracks == null) return null;
 
+    final isSystem =
+        parts.length == 2 && parts.first != uid
+        ? false
+        : first['type'] != null && '${first['type']}' != 'user';
+    final kindTag = (parts.length == 2 && parts.first != uid)
+        ? 'liked'
+        : isSystem
+        ? 'system'
+        : 'user';
+
     return PlaylistSnapshot(
       remotePlaylistId: remotePlaylistId,
       title: '${first['title'] ?? 'Плейлист'}',
@@ -298,6 +316,7 @@ class YandexSource implements MusicSource {
           (tracks.isEmpty ? null : tracks.first.coverUrl),
       total: (first['trackCount'] as num?)?.toInt(),
       tracks: tracks,
+      kind: kindTag,
     );
   }
 
@@ -609,25 +628,34 @@ class YandexSource implements MusicSource {
     final data = result.asMap;
     if (data == null) return null;
 
+    final parsedTracks = YandexDto.tracks(
+      data['volumes'] is List
+          ? [
+              for (final volume in data['volumes'] as List)
+                if (volume is List) ...volume,
+            ]
+          : data['tracks'],
+    );
+    final resolvedCover =
+        YandexDto.coverFrom(data['cover'], size: '1000x1000') ??
+        YandexDto.coverUrl(data['coverUri'], size: '1000x1000') ??
+        YandexDto.coverUrl(data['ogImage'], size: '1000x1000') ??
+        (parsedTracks.isEmpty ? null : parsedTracks.first.coverUrl);
+
     return AlbumSnapshot(
       remoteId: albumId,
       title: '${data['title'] ?? ''}',
-      coverUrl:
-          YandexDto.coverFrom(data['cover'], size: '800x800') ??
-          YandexDto.coverUrl(data['coverUri'], size: '800x800'),
+      coverUrl: resolvedCover,
       year: (data['year'] as num?)?.toInt(),
       artists: [
         for (final item in (data['artists'] as List? ?? const []))
           if (item is Map) '${item['name'] ?? ''}',
       ],
-      tracks: YandexDto.tracks(
-        data['volumes'] is List
-            ? [
-                for (final volume in data['volumes'] as List)
-                  if (volume is List) ...volume,
-              ]
-            : data['tracks'],
-      ),
+      artistIds: [
+        for (final item in (data['artists'] as List? ?? const []))
+          if (item is Map) '${item['id'] ?? ''}',
+      ],
+      tracks: parsedTracks,
     );
   }
 
@@ -719,6 +747,20 @@ class YandexSource implements MusicSource {
     return result;
   }
 
+  /// Фиксирует запуск радио-станции для корректной привязки последующих событий.
+  Future<void> reportRadioStarted(String station) async {
+    if (station.isEmpty || station.startsWith('playlist:')) return;
+    final result = await this.station.radioStarted(station: station);
+    if (!result.isOk) {
+      AppLogger.instance.warn(
+        'rotor radioStarted ($station) не принят: '
+        '${result.failure?.reason.name} http=${result.failure?.httpStatus}',
+      );
+    } else {
+      AppLogger.instance.info('rotor radioStarted: station=$station');
+    }
+  }
+
   @override
   Future<void> reportPlaybackEvent(
     SourceTrack track,
@@ -726,20 +768,26 @@ class YandexSource implements MusicSource {
     Duration played, {
     String? station,
   }) async {
+    // Обычные плейлисты и альбомы не должны уходить в `user:onyourwave`, чтобы
+    // не искажать обучение волны чужим контекстом.
+    if (station == null || station.isEmpty) return;
     final result = await this.station.feedback(
       trackId: track.ref.remoteId,
       type: type,
       played: played,
-      station: (station != null && station.isNotEmpty)
-          ? station
-          : YandexStation.defaultStation,
+      station: station,
     );
     if (!result.isOk) {
       // Без этого «Моя волна» молча перестаёт учиться, а воспроизведение
       // продолжает работать и ничего не показывает.
       AppLogger.instance.warn(
-        'rotor feedback ${type.wire} не принят: ${result.failure?.reason.name} '
-        'http=${result.failure?.httpStatus}',
+        'rotor feedback ${type.wire} не принят ($station/${track.ref.remoteId}): '
+        '${result.failure?.reason.name} http=${result.failure?.httpStatus}',
+      );
+    } else {
+      AppLogger.instance.info(
+        'rotor feedback: ${type.wire} track=${track.ref.remoteId} '
+        'played=${played.inSeconds}s station=$station',
       );
     }
   }
@@ -791,6 +839,101 @@ class YandexSource implements MusicSource {
     }
     return result.isOk;
   }
+
+  /// Понравившиеся альбомы аккаунта: эндпоинт может отдавать как полные
+  /// объекты `{album: {...}, timestamp}`, так и облегчённый список `{id}`.
+  Future<List<AlbumBrief>?> likedAlbums() async {
+    lastAlbumsOk = false;
+    final uid = await _ensureUid();
+    if (uid == null) return null;
+
+    final result = await _api.get('/users/$uid/likes/albums');
+    if (!result.isOk) return null;
+
+    final rawItems = result.asList;
+    final parsed = <({String id, AlbumBrief? brief})>[];
+    final missingIds = <String>[];
+
+    for (final item in rawItems) {
+      final raw = item['album'] is Map ? item['album'] as Map : item;
+      final id = raw['id']?.toString().trim() ?? '';
+      if (id.isEmpty) continue;
+      final title = raw['title']?.toString().trim() ?? '';
+      if (title.isEmpty) {
+        parsed.add((id: id, brief: null));
+        missingIds.add(id);
+      } else {
+        parsed.add((id: id, brief: _albumBriefFromMap(raw)));
+      }
+    }
+
+    final resolved = <String, AlbumBrief>{};
+    var allBatchesOk = true;
+    for (var i = 0; i < missingIds.length; i += 50) {
+      final chunk = missingIds.sublist(i, (i + 50).clamp(0, missingIds.length));
+      final batch = await _api.get('/albums', {'album-ids': chunk.join(',')});
+      if (!batch.isOk) {
+        allBatchesOk = false;
+        continue;
+      }
+      for (final item in batch.asList) {
+        final brief = _albumBriefFromMap(item);
+        if (brief.remoteId.isNotEmpty) {
+          resolved[brief.remoteId] = brief;
+        }
+      }
+    }
+
+    lastAlbumsOk = allBatchesOk;
+    return [
+      for (final entry in parsed)
+        if (entry.brief != null)
+          entry.brief!
+        else
+          ?resolved[entry.id],
+    ];
+  }
+
+  /// Ставит или снимает лайк альбому на сервере Яндекса.
+  Future<bool> setAlbumLiked(String albumId, bool liked) async {
+    final uid = await _ensureUid();
+    if (uid == null) return false;
+    final action = liked ? 'add-multiple' : 'remove';
+    final result = await _api.post(
+      '/users/$uid/likes/albums/$action',
+      body: {'album-ids': albumId},
+      form: true,
+    );
+    if (!result.isOk) {
+      AppLogger.instance.warn(
+        'яндекс likes/albums/$action не принят: '
+        '${result.failure?.reason.name} http=${result.failure?.httpStatus}',
+      );
+    }
+    return result.isOk;
+  }
+
+  static AlbumBrief _albumBriefFromMap(
+    Map<dynamic, dynamic> item, {
+    String size = '400x400',
+  }) => AlbumBrief(
+    remoteId: '${item['id'] ?? ''}',
+    title: '${item['title'] ?? ''}',
+    artists: [
+      for (final artist in (item['artists'] as List? ?? const []))
+        if (artist is Map) '${artist['name'] ?? ''}',
+    ],
+    artistIds: [
+      for (final artist in (item['artists'] as List? ?? const []))
+        if (artist is Map) '${artist['id'] ?? ''}',
+    ],
+    coverUrl:
+        YandexDto.coverFrom(item['cover'], size: size) ??
+        YandexDto.coverUrl(item['coverUri'], size: size) ??
+        YandexDto.coverUrl(item['ogImage'], size: size),
+    year: (item['year'] as num?)?.toInt(),
+    trackCount: (item['trackCount'] as num?)?.toInt(),
+  );
 
   /// Ставит отметку «нравится» (1), «не рекомендовать» (-1) или снимает её
   /// (0). Яндекс сам убирает противоположную отметку, но для предсказуемого
@@ -938,6 +1081,7 @@ final class PlaylistSummary {
     this.trackCount,
     this.coverUrl,
     this.isSystem = false,
+    this.playlistKind = 'user',
   });
 
   final String remotePlaylistId;
@@ -945,6 +1089,9 @@ final class PlaylistSummary {
   final int? trackCount;
   final String? coverUrl;
   final bool isSystem;
+
+  /// Классификация для разделов коллекции: `user`, `liked`, `system`.
+  final String playlistKind;
 }
 
 /// Трек из лайков вместе с настоящей датой лайка: порядок коллекции должен
@@ -1001,32 +1148,13 @@ final class ArtistBrief {
   final List<AlbumBrief> albums;
 }
 
-final class AlbumBrief {
-  const AlbumBrief({
-    required this.remoteId,
-    required this.title,
-    this.coverUrl,
-    this.year,
-    this.trackCount,
-    this.artists = const [],
-    this.artistIds = const [],
-  });
-
-  final String remoteId;
-  final String title;
-  final String? coverUrl;
-  final int? year;
-  final int? trackCount;
-  final List<String> artists;
-  final List<String> artistIds;
-}
-
 final class AlbumSnapshot {
   const AlbumSnapshot({
     required this.remoteId,
     required this.title,
     required this.artists,
     required this.tracks,
+    this.artistIds = const [],
     this.coverUrl,
     this.year,
   });
@@ -1036,6 +1164,7 @@ final class AlbumSnapshot {
   final String? coverUrl;
   final int? year;
   final List<String> artists;
+  final List<String> artistIds;
   final List<SourceTrack> tracks;
 }
 

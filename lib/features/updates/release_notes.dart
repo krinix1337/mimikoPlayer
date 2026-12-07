@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 
+import '../../theme/app_motion.dart';
+import '../../widgets/expressive_cards.dart';
 import '../../widgets/pressable.dart';
 
 /// Минимальный Markdown для описаний релизов: заголовки, списки, код,
@@ -15,17 +17,21 @@ class ReleaseNotes extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final radius = Motion.of(context).prefs.corner.radius.clamp(16.0, 26.0);
     final bodyStyle = theme.textTheme.bodyMedium?.copyWith(
       height: 1.5,
-      color: theme.colorScheme.onSurface.withValues(alpha: 0.92),
+      color: scheme.onSurface.withValues(alpha: 0.92),
     );
     final blocks = _parse(source);
-    // M3: каждый раздел (## / ###) — своя тональная карточка; то, что до
-    // первого заголовка (обычно картинка-баннер), идёт без карточки.
+    // M3 Expressive: каждый раздел (## / ###) — тональная карточка со своим
+    // иконочным бейджем и аккуратными строками изменений.
     final sections = <Widget>[];
     var children = <Widget>[];
     var inCard = false;
     var imageIndex = 0;
+    var cardIndex = 0;
+
     void flush() {
       if (children.isEmpty) return;
       final content = Column(
@@ -38,13 +44,17 @@ class ReleaseNotes extends StatelessWidget {
             ? Container(
                 padding: const EdgeInsets.all(16),
                 decoration: BoxDecoration(
-                  color: theme.colorScheme.surfaceContainerLow,
-                  borderRadius: BorderRadius.circular(24),
+                  color: expressiveCardColor(scheme),
+                  borderRadius: BorderRadius.circular(radius),
+                  border: Border.all(
+                    color: scheme.outlineVariant.withValues(alpha: 0.34),
+                  ),
                 ),
                 child: content,
               )
             : content,
       );
+      if (inCard) cardIndex++;
       children = <Widget>[];
     }
 
@@ -72,9 +82,44 @@ class ReleaseNotes extends StatelessWidget {
                 _ => theme.textTheme.titleSmall,
               }?.copyWith(
                 fontWeight: FontWeight.w700,
-                color: block.level >= 3 ? theme.colorScheme.primary : null,
+                color: scheme.onSurface,
               );
-          children.add(Text.rich(_inline(block.text, theme), style: style));
+          if (block.level >= 2) {
+            final shape = kExpressiveShapes[cardIndex % kExpressiveShapes.length];
+            children.add(
+              Row(
+                children: [
+                  ExpressiveShapeBadge(
+                    size: 32,
+                    lobes: shape.$1,
+                    depth: shape.$2,
+                    spin: false,
+                    backgroundColor: scheme.primaryContainer,
+                    child: Icon(
+                      _headingIcon(block.text),
+                      size: 17,
+                      color: scheme.onPrimaryContainer,
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Text.rich(_inline(block.text, theme), style: style),
+                  ),
+                ],
+              ),
+            );
+            children.add(
+              Padding(
+                padding: const EdgeInsets.only(top: 10, bottom: 2),
+                child: Divider(
+                  height: 1,
+                  color: scheme.outlineVariant.withValues(alpha: 0.28),
+                ),
+              ),
+            );
+          } else {
+            children.add(Text.rich(_inline(block.text, theme), style: style));
+          }
         case _BlockKind.paragraph:
           children.add(
             Padding(
@@ -85,20 +130,35 @@ class ReleaseNotes extends StatelessWidget {
         case _BlockKind.bullet:
           children.add(
             Padding(
-              padding: EdgeInsets.only(top: 6, left: block.level * 16.0),
+              padding: EdgeInsets.only(top: 9, left: block.level * 16.0),
               child: Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  // Тональная точка-маркер вместо символа «•».
-                  Container(
-                    width: 6,
-                    height: 6,
-                    margin: const EdgeInsets.only(top: 8, right: 10),
-                    decoration: BoxDecoration(
-                      color: theme.colorScheme.primary,
-                      shape: BoxShape.circle,
+                  if (block.level == 0)
+                    Container(
+                      width: 20,
+                      height: 20,
+                      margin: const EdgeInsets.only(top: 2, right: 10),
+                      decoration: BoxDecoration(
+                        color: scheme.primaryContainer.withValues(alpha: 0.72),
+                        shape: BoxShape.circle,
+                      ),
+                      child: Icon(
+                        Icons.check_rounded,
+                        size: 13,
+                        color: scheme.onPrimaryContainer,
+                      ),
+                    )
+                  else
+                    Container(
+                      width: 6,
+                      height: 6,
+                      margin: const EdgeInsets.only(top: 9, right: 12),
+                      decoration: BoxDecoration(
+                        color: scheme.primary,
+                        shape: BoxShape.circle,
+                      ),
                     ),
-                  ),
                   Expanded(
                     child: Text.rich(
                       _inline(block.text, theme),
@@ -112,16 +172,24 @@ class ReleaseNotes extends StatelessWidget {
         case _BlockKind.ordered:
           children.add(
             Padding(
-              padding: EdgeInsets.only(top: 6, left: block.level * 16.0),
+              padding: EdgeInsets.only(top: 9, left: block.level * 16.0),
               child: Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  SizedBox(
-                    width: 24,
+                  Container(
+                    width: 22,
+                    height: 22,
+                    margin: const EdgeInsets.only(top: 1, right: 10),
+                    alignment: Alignment.center,
+                    decoration: BoxDecoration(
+                      color: scheme.secondaryContainer,
+                      borderRadius: BorderRadius.circular(7),
+                    ),
                     child: Text(
-                      '${block.number ?? 1}.',
-                      style: bodyStyle?.copyWith(
-                        color: theme.colorScheme.primary,
+                      '${block.number ?? 1}',
+                      style: theme.textTheme.labelSmall?.copyWith(
+                        color: scheme.onSecondaryContainer,
+                        fontWeight: FontWeight.w700,
                       ),
                     ),
                   ),
@@ -142,8 +210,11 @@ class ReleaseNotes extends StatelessWidget {
               margin: const EdgeInsets.only(top: 10),
               padding: const EdgeInsets.all(12),
               decoration: BoxDecoration(
-                color: theme.colorScheme.surfaceContainerHighest,
-                borderRadius: BorderRadius.circular(12),
+                color: scheme.surfaceContainerHighest,
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(
+                  color: scheme.outlineVariant.withValues(alpha: 0.35),
+                ),
               ),
               child: SingleChildScrollView(
                 scrollDirection: Axis.horizontal,
@@ -159,7 +230,15 @@ class ReleaseNotes extends StatelessWidget {
             ),
           );
         case _BlockKind.rule:
-          children.add(const Divider(height: 28));
+          children.add(
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 10),
+              child: Divider(
+                height: 1,
+                color: scheme.outlineVariant.withValues(alpha: 0.35),
+              ),
+            ),
+          );
         case _BlockKind.image:
           final source = releaseImageSource(block.text, token);
           children.add(
@@ -171,6 +250,7 @@ class ReleaseNotes extends StatelessWidget {
                 tag: 'release-image-${imageIndex++}-${source.url}',
                 url: source.url,
                 headers: source.headers,
+                radius: (radius - 2).clamp(14.0, 24.0),
               ),
             ),
           );
@@ -182,6 +262,43 @@ class ReleaseNotes extends StatelessWidget {
       children: sections,
     );
   }
+
+  static IconData _headingIcon(String heading) {
+    final text = heading.toLowerCase();
+    if (text.contains('скорост') ||
+        text.contains('производ') ||
+        text.contains('perf') ||
+        text.contains('gpu')) {
+      return Icons.speed_rounded;
+    }
+    if (text.contains('волн') ||
+        text.contains('очеред') ||
+        text.contains('wave') ||
+        text.contains('queue')) {
+      return Icons.waves_rounded;
+    }
+    if (text.contains('коллекц') ||
+        text.contains('плейлист') ||
+        text.contains('альбом')) {
+      return Icons.library_music_rounded;
+    }
+    if (text.contains('караоке') || text.contains('текст') || text.contains('lyric')) {
+      return Icons.lyrics_rounded;
+    }
+    if (text.contains('поиск') || text.contains('search')) {
+      return Icons.search_rounded;
+    }
+    if (text.contains('исправ') || text.contains('фикс') || text.contains('fix')) {
+      return Icons.build_circle_outlined;
+    }
+    if (text.contains('тем') ||
+        text.contains('дизайн') ||
+        text.contains('интерфейс') ||
+        text.contains('ui')) {
+      return Icons.palette_rounded;
+    }
+    return Icons.auto_awesome_rounded;
+  }
 }
 
 class _ZoomableImage extends StatelessWidget {
@@ -189,11 +306,13 @@ class _ZoomableImage extends StatelessWidget {
     required this.tag,
     required this.url,
     required this.headers,
+    this.radius = 20,
   });
 
   final String tag;
   final String url;
   final Map<String, String> headers;
+  final double radius;
 
   Widget _image(BoxFit fit) => Image.network(
     url,
@@ -203,27 +322,63 @@ class _ZoomableImage extends StatelessWidget {
   );
 
   @override
-  Widget build(BuildContext context) => PressableScale(
-    onTap: () => Navigator.of(context, rootNavigator: true).push(
-      PageRouteBuilder<void>(
-        opaque: false,
-        barrierColor: Colors.black,
-        transitionDuration: const Duration(milliseconds: 320),
-        reverseTransitionDuration: const Duration(milliseconds: 240),
-        pageBuilder: (context, animation, _) => FadeTransition(
-          opacity: animation,
-          child: _ImageViewer(tag: tag, child: _image(BoxFit.contain)),
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return PressableScale(
+      onTap: () => Navigator.of(context, rootNavigator: true).push(
+        PageRouteBuilder<void>(
+          opaque: false,
+          barrierColor: Colors.black,
+          transitionDuration: const Duration(milliseconds: 320),
+          reverseTransitionDuration: const Duration(milliseconds: 240),
+          pageBuilder: (context, animation, _) => FadeTransition(
+            opacity: animation,
+            child: _ImageViewer(tag: tag, child: _image(BoxFit.contain)),
+          ),
         ),
       ),
-    ),
-    child: Hero(
-      tag: tag,
-      child: ClipRRect(
-        borderRadius: BorderRadius.circular(20),
-        child: _image(BoxFit.fitWidth),
+      child: Hero(
+        tag: tag,
+        child: Container(
+          clipBehavior: Clip.antiAlias,
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(radius),
+            border: Border.all(
+              color: scheme.outlineVariant.withValues(alpha: 0.36),
+            ),
+          ),
+          child: Stack(
+            children: [
+              _image(BoxFit.fitWidth),
+              Positioned(
+                right: 10,
+                bottom: 10,
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    color: scheme.surfaceContainerHighest.withValues(
+                      alpha: 0.84,
+                    ),
+                    borderRadius: BorderRadius.circular(999),
+                    border: Border.all(
+                      color: scheme.outlineVariant.withValues(alpha: 0.35),
+                    ),
+                  ),
+                  child: Padding(
+                    padding: const EdgeInsets.all(6),
+                    child: Icon(
+                      Icons.open_in_full_rounded,
+                      size: 14,
+                      color: scheme.onSurface,
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
       ),
-    ),
-  );
+    );
+  }
 }
 
 /// Полноэкранный просмотр картинки: щипок приближает до 5×, двойное

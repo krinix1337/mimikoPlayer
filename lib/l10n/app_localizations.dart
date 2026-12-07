@@ -3059,7 +3059,7 @@ abstract class AppLocalizations {
   /// No description provided for @spinCookiesNote.
   ///
   /// In ru, this message translates to:
-  /// **'Фигуры у иконок на главной настроек медленно крутятся'**
+  /// **'Фигурные подложки иконок в приложении медленно крутятся'**
   String get spinCookiesNote;
 
   /// No description provided for @statsTitle.
@@ -3271,6 +3271,318 @@ abstract class AppLocalizations {
   /// In ru, this message translates to:
   /// **'Скопировано треков: {count}'**
   String trackListCopied(int count);
+
+  /// No description provided for @albumsEmpty.
+  ///
+  /// In ru, this message translates to:
+  /// **'Понравившихся альбомов пока нет.\nНажмите сердечко на странице альбома.'**
+  String get albumsEmpty;
+
+  /// No description provided for @albumLikeAdded.
+  ///
+  /// In ru, this message translates to:
+  /// **'Альбом добавлен в коллекцию'**
+  String get albumLikeAdded;
+
+  /// No description provided for @albumLikeRemoved.
+  ///
+  /// In ru, this message translates to:
+  /// **'Альбом убран из коллекции'**
+  String get albumLikeRemoved;
+
+  /// No description provided for @filterAll.
+  ///
+  /// In ru, this message translates to:
+  /// **'Все'**
+  String get filterAll;
+
+  /// No description provided for @playlistsOwnTab.
+  ///
+  /// In ru, this message translates to:
+  /// **'Мои плейлисты'**
+  String get playlistsOwnTab;
+
+  /// No description provided for @playlistsLikedTab.
+  ///
+  /// In ru, this message translates to:
+  /// **'Понравившиеся'**
+  String get playlistsLikedTab;
+
+  /// No description provided for @playlistsLikedAlbumsSection.
+  ///
+  /// In ru, this message translates to:
+  /// **'Понравившиеся альбомы'**
+  String get playlistsLikedAlbumsSection;
+
+  /// No description provided for @artistActionHide.
+  ///
+  /// In ru, this message translates to:
+  /// **'Скрыть'**
+  String get artistActionHide;
+
+  /// No description provided for @artistActionShow.
+  ///
+  /// In ru, this message translates to:
+  /// **'Показать'**
+  String get artistActionShow;
+
+  /// No description provided for @collectionEmptyLikedPlaylists.
+  ///
+  /// In ru, this message translates to:
+  /// **'Понравившихся плейлистов пока нет.'**
+  String get collectionEmptyLikedPlaylists;
+
+  /// No description provided for @collectionEmptyOwnPlaylists.
+  ///
+  /// In ru, this message translates to:
+  /// **'Своих плейлистов пока нет.'**
+  String get collectionEmptyOwnPlaylists;
+
+  /// No description provided for @playlistEmpty.
+  ///
+  /// In ru, this message translates to:
+  /// **'В плейлисте пока нет треков.'**
+  String get playlistEmpty;
+
+  /// No description provided for @reducedEffects.
+  ///
+  /// In ru, this message translates to:
+  /// **'Лёгкая графика'**
+  String get reducedEffects;
+
+  /// No description provided for @reducedEffectsNote.
+  ///
+  /// In ru, this message translates to:
+  /// **'Отключает живое размытие панелей и фон-пятна ради стабильных кадров на слабых телефонах'**
+  String get reducedEffectsNote;
+
+  /// No description provided for @miniPlayerProgress.
+  ///
+  /// In ru, this message translates to:
+  /// **'Прогресс в мини-плеере'**
+  String get miniPlayerProgress;
+
+  /// No description provided for @miniPlayerProgressNote.
+  ///
+  /// In ru, this message translates to:
+  /// **'Мягкая полоса времени внутри нижней капсулы плеера'**
+  String get miniPlayerProgressNote;
+
+  /// No description provided for @lyricsAlign.
+  ///
+  /// In ru, this message translates to:
+  /// **'Выравнивание текста'**
+  String get lyricsAlign;
+
+  /// No description provided for @lyricsAlignStart.
+  ///
+  /// In ru, this message translates to:
+  /// **'По левому краю'**
+  String get lyricsAlignStart;
+
+  /// No description provided for @lyricsAlignCenter.
+  ///
+  /// In ru, this message translates to:
+  /// **'По центру'**
+  String get lyricsAlignCenter;
+
+  /// No description provided for @lyricsFillStyle.
+  ///
+  /// In ru, this message translates to:
+  /// **'Подсветка строки'**
+  String get lyricsFillStyle;
+
+  /// No description provided for @lyricsFillSweep.
+  ///
+  /// In ru, this message translates to:
+  /// **'Волна по словам'**
+  String get lyricsFillSweep;
+
+  /// No description provided for @lyricsFillGlow.
+  ///
+  /// In ru, this message translates to:
+  /// **'Сияние'**
+  String get lyricsFillGlow;
+
+  /// No description provided for @lyricsFillHighlight.
+  ///
+  /// In ru, this message translates to:
+  /// **'Акцент строки'**
+  String get lyricsFillHighlight;
+
+  /// No description provided for @lyricsSpacing.
+  ///
+  /// In ru, this message translates to:
+  /// **'Интервал строк'**
+  String get lyricsSpacing;
+
+  /// No description provided for @lyricsSpacingCompact.
+  ///
+  /// In ru, this message translates to:
+  /// **'Плотнее'**
+  String get lyricsSpacingCompact;
+
+  /// No description provided for @lyricsSpacingNormal.
+  ///
+  /// In ru, this message translates to:
+  /// **'Обычный'**
+  String get lyricsSpacingNormal;
+
+  /// No description provided for @lyricsSpacingRelaxed.
+  ///
+  /// In ru, this message translates to:
+  /// **'Свободнее'**
+  String get lyricsSpacingRelaxed;
+
+  /// No description provided for @lyricsBlurBg.
+  ///
+  /// In ru, this message translates to:
+  /// **'Размытая обложка на фоне'**
+  String get lyricsBlurBg;
+
+  /// No description provided for @lyricsBlurBgNote.
+  ///
+  /// In ru, this message translates to:
+  /// **'Тональное сияние обложки под текстом; без него контраст выше'**
+  String get lyricsBlurBgNote;
+
+  /// No description provided for @lyricsPreviewLine1.
+  ///
+  /// In ru, this message translates to:
+  /// **'Ночной город зажигает огни'**
+  String get lyricsPreviewLine1;
+
+  /// No description provided for @lyricsPreviewLine2.
+  ///
+  /// In ru, this message translates to:
+  /// **'Звучит любимый трек на повторе'**
+  String get lyricsPreviewLine2;
+
+  /// No description provided for @lyricsPreviewLine3.
+  ///
+  /// In ru, this message translates to:
+  /// **'И ритм уносит прямо в рассвет'**
+  String get lyricsPreviewLine3;
+
+  /// No description provided for @lyricsSyncOffset.
+  ///
+  /// In ru, this message translates to:
+  /// **'Сдвиг таймингов'**
+  String get lyricsSyncOffset;
+
+  /// No description provided for @lyricsSyncReset.
+  ///
+  /// In ru, this message translates to:
+  /// **'Сброс'**
+  String get lyricsSyncReset;
+
+  /// No description provided for @importQuickLinkTitle.
+  ///
+  /// In ru, this message translates to:
+  /// **'Быстрый перенос по ссылке'**
+  String get importQuickLinkTitle;
+
+  /// No description provided for @importPaste.
+  ///
+  /// In ru, this message translates to:
+  /// **'Вставить'**
+  String get importPaste;
+
+  /// No description provided for @importRecentPlaylists.
+  ///
+  /// In ru, this message translates to:
+  /// **'Перенесённые и локальные'**
+  String get importRecentPlaylists;
+
+  /// No description provided for @importOtherSpotifyNote.
+  ///
+  /// In ru, this message translates to:
+  /// **'Подбор треков в Яндексе с запасным поиском в SoundCloud'**
+  String get importOtherSpotifyNote;
+
+  /// No description provided for @logsEmpty.
+  ///
+  /// In ru, this message translates to:
+  /// **'Пока пусто'**
+  String get logsEmpty;
+
+  /// No description provided for @logsFilterWarn.
+  ///
+  /// In ru, this message translates to:
+  /// **'Предупреждения'**
+  String get logsFilterWarn;
+
+  /// No description provided for @logsFilterError.
+  ///
+  /// In ru, this message translates to:
+  /// **'Ошибки'**
+  String get logsFilterError;
+
+  /// No description provided for @logsEmptyFiltered.
+  ///
+  /// In ru, this message translates to:
+  /// **'Нет записей по фильтру'**
+  String get logsEmptyFiltered;
+
+  /// No description provided for @logsClearTooltip.
+  ///
+  /// In ru, this message translates to:
+  /// **'Очистить'**
+  String get logsClearTooltip;
+
+  /// No description provided for @logsCopyAll.
+  ///
+  /// In ru, this message translates to:
+  /// **'Скопировать'**
+  String get logsCopyAll;
+
+  /// No description provided for @logsCopied.
+  ///
+  /// In ru, this message translates to:
+  /// **'Логи скопированы'**
+  String get logsCopied;
+
+  /// No description provided for @detailsMainSection.
+  ///
+  /// In ru, this message translates to:
+  /// **'Основное'**
+  String get detailsMainSection;
+
+  /// No description provided for @detailsFileSection.
+  ///
+  /// In ru, this message translates to:
+  /// **'Звук и файл'**
+  String get detailsFileSection;
+
+  /// No description provided for @detailsIdsSection.
+  ///
+  /// In ru, this message translates to:
+  /// **'Идентификаторы'**
+  String get detailsIdsSection;
+
+  /// No description provided for @detailsCopied.
+  ///
+  /// In ru, this message translates to:
+  /// **'{label}: скопировано'**
+  String detailsCopied(String label);
+
+  /// No description provided for @importOtherMethods.
+  ///
+  /// In ru, this message translates to:
+  /// **'Другие способы'**
+  String get importOtherMethods;
+
+  /// No description provided for @importLinkEmpty.
+  ///
+  /// In ru, this message translates to:
+  /// **'Вставьте ссылку на открытый плейлист'**
+  String get importLinkEmpty;
+
+  /// No description provided for @importSyncYandexHint.
+  ///
+  /// In ru, this message translates to:
+  /// **'Подтянуть ваши плейлисты и альбомы из аккаунта'**
+  String get importSyncYandexHint;
 }
 
 class _AppLocalizationsDelegate

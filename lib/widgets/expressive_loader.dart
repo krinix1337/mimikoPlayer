@@ -90,7 +90,7 @@ class _LoaderPainter extends CustomPainter {
         k == 0 ? 0 : math.cos(k * angle) * (k >= 8 ? 0.09 : 0.13);
 
     final path = Path();
-    const samples = 120;
+    const samples = 64;
     for (var i = 0; i <= samples; i++) {
       final a = i / samples * 2 * math.pi;
       final wave = (1 - m) * lobe(_lobes[index], a) + m * lobe(_lobes[next], a);

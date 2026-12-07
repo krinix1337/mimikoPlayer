@@ -25,8 +25,15 @@ final class Prefs {
     this.crossfadeSeconds = 6,
     this.lyricsSize = LyricsSize.normal,
     this.lyricsDimOthers = true,
+    this.lyricsAlign = LyricsAlign.start,
+    this.lyricsFillStyle = LyricsFillStyle.sweep,
+    this.lyricsSpacing = LyricsSpacing.normal,
+    this.lyricsBlurBackground = true,
+    this.lyricsOffsetMs = 0,
     this.compactUi = true,
     this.showMiniPlayer = true,
+    this.miniPlayerProgress = true,
+    this.reducedEffects = false,
     this.homeBackground = HomeBackground.both,
     this.waveOnWifiOnly = false,
     this.waveSoundCloud = false,
@@ -76,9 +83,22 @@ final class Prefs {
   /// Подмешивать в волну треки из SoundCloud рядом с рекомендациями Яндекса.
   final bool waveSoundCloud;
 
-  /// Размер строк в караоке и приглушение неактивных строк.
+  /// Размер строк, выравнивание, стиль заливки и фон в караоке.
   final LyricsSize lyricsSize;
   final bool lyricsDimOthers;
+  final LyricsAlign lyricsAlign;
+  final LyricsFillStyle lyricsFillStyle;
+  final LyricsSpacing lyricsSpacing;
+  final bool lyricsBlurBackground;
+
+  /// Смещение таймингов текста в мс (-5000..+5000).
+  final int lyricsOffsetMs;
+
+  /// Показывать полосу прогресса внутри капсулы мини-плеера.
+  final bool miniPlayerProgress;
+
+  /// Облегчённый режим графики для слабых телефонов (минимум размытия и шейдеров).
+  final bool reducedEffects;
 
   /// Компактная нижняя панель и плотные списки.
   final bool compactUi;
@@ -178,8 +198,15 @@ final class Prefs {
     bool? waveSoundCloud,
     LyricsSize? lyricsSize,
     bool? lyricsDimOthers,
+    LyricsAlign? lyricsAlign,
+    LyricsFillStyle? lyricsFillStyle,
+    LyricsSpacing? lyricsSpacing,
+    bool? lyricsBlurBackground,
+    int? lyricsOffsetMs,
     bool? compactUi,
     bool? showMiniPlayer,
+    bool? miniPlayerProgress,
+    bool? reducedEffects,
     HomeBackground? homeBackground,
     bool? showNavLabels,
     bool? spinCookies,
@@ -221,8 +248,15 @@ final class Prefs {
     waveSoundCloud: waveSoundCloud ?? this.waveSoundCloud,
     lyricsSize: lyricsSize ?? this.lyricsSize,
     lyricsDimOthers: lyricsDimOthers ?? this.lyricsDimOthers,
+    lyricsAlign: lyricsAlign ?? this.lyricsAlign,
+    lyricsFillStyle: lyricsFillStyle ?? this.lyricsFillStyle,
+    lyricsSpacing: lyricsSpacing ?? this.lyricsSpacing,
+    lyricsBlurBackground: lyricsBlurBackground ?? this.lyricsBlurBackground,
+    lyricsOffsetMs: lyricsOffsetMs ?? this.lyricsOffsetMs,
     compactUi: compactUi ?? this.compactUi,
     showMiniPlayer: showMiniPlayer ?? this.showMiniPlayer,
+    miniPlayerProgress: miniPlayerProgress ?? this.miniPlayerProgress,
+    reducedEffects: reducedEffects ?? this.reducedEffects,
     homeBackground: homeBackground ?? this.homeBackground,
     showNavLabels: showNavLabels ?? this.showNavLabels,
     spinCookies: spinCookies ?? this.spinCookies,
@@ -268,8 +302,15 @@ final class Prefs {
     'wave_soundcloud': waveSoundCloud,
     'lyrics_size': lyricsSize.name,
     'lyrics_dim': lyricsDimOthers,
+    'lyrics_align': lyricsAlign.name,
+    'lyrics_fill_style': lyricsFillStyle.name,
+    'lyrics_spacing': lyricsSpacing.name,
+    'lyrics_blur_bg': lyricsBlurBackground,
+    'lyrics_offset_ms': lyricsOffsetMs,
     'compact_ui': compactUi,
     'show_mini_player': showMiniPlayer,
+    'mini_player_progress': miniPlayerProgress,
+    'reduced_effects': reducedEffects,
     'home_background': homeBackground.name,
     'show_nav_labels': showNavLabels,
     'spin_cookies': spinCookies,
@@ -345,8 +386,26 @@ final class Prefs {
       waveSoundCloud: json['wave_soundcloud'] == true,
       lyricsSize: required('lyrics_size', LyricsSize.values, LyricsSize.normal),
       lyricsDimOthers: json['lyrics_dim'] != false,
+      lyricsAlign: required('lyrics_align', LyricsAlign.values, LyricsAlign.start),
+      lyricsFillStyle: required(
+        'lyrics_fill_style',
+        LyricsFillStyle.values,
+        LyricsFillStyle.sweep,
+      ),
+      lyricsSpacing: required(
+        'lyrics_spacing',
+        LyricsSpacing.values,
+        LyricsSpacing.normal,
+      ),
+      lyricsBlurBackground: json['lyrics_blur_bg'] != false,
+      lyricsOffsetMs: switch (json['lyrics_offset_ms']) {
+        final int value => value.clamp(-5000, 5000),
+        _ => 0,
+      },
       compactUi: json['compact_ui'] != false,
       showMiniPlayer: json['show_mini_player'] != false,
+      miniPlayerProgress: json['mini_player_progress'] != false,
+      reducedEffects: json['reduced_effects'] == true,
       showNavLabels: json['show_nav_labels'] != false,
       spinCookies: json['spin_cookies'] != false,
       collectStats: json['collect_stats'] != false,
@@ -480,6 +539,24 @@ enum LyricsSize {
   const LyricsSize(this.scale);
 
   final double scale;
+}
+
+/// Выравнивание текста в караоке.
+enum LyricsAlign { start, center }
+
+/// Режим подсветки активной строки караоке.
+enum LyricsFillStyle { sweep, glow, highlight }
+
+/// Межстрочный интервал на экране караоке.
+enum LyricsSpacing {
+  compact(0.75, 1.24),
+  normal(1.0, 1.35),
+  relaxed(1.38, 1.48);
+
+  const LyricsSpacing(this.paddingFactor, this.lineHeight);
+
+  final double paddingFactor;
+  final double lineHeight;
 }
 
 /// Иконка в лаунчере: `activity-alias` с этим компонентом включается,

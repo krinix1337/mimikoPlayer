@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'package:phoneyandex/widgets/sliver_bottom_inset.dart';
@@ -6,22 +8,30 @@ import 'package:go_router/go_router.dart';
 
 import '../../../core/content/artist_blocklist.dart';
 import '../artist_block_action.dart';
+import '../track_share.dart';
 import '../../../app_providers.dart';
+import '../../../core/content/ai_filter.dart';
 import '../../../core/sources/source_dto.dart';
+import '../../../features/downloads/download_service.dart';
 import '../../../features/player/player_snapshot.dart';
 import '../../../l10n/app_localizations.dart';
-import '../../library/ui/collection_screen.dart' show SectionHeader;
+import '../../../theme/app_motion.dart';
 import '../../library/track_list_text.dart';
 import '../../../router/player_launch.dart';
 import '../../../router/routes.dart';
 import '../../../sources/yandex/yandex_source.dart';
-import '../../../widgets/chart_rank_cover.dart';
+import '../../../widgets/expressive_cards.dart';
+import '../../../widgets/feedback_icon.dart';
 import '../../../widgets/glass_top_bar.dart';
+import '../../../widgets/hero_actions.dart';
+import '../../../widgets/play_shuffle_row.dart';
 import '../../../widgets/pressable.dart';
 import '../../../widgets/remote_track_actions.dart';
+import '../../../widgets/track_badges.dart';
 import '../../../widgets/track_cover.dart';
+import '../../../widgets/track_tile.dart';
 import '../../../widgets/expressive_loader.dart';
-import '../../../widgets/play_shuffle_row.dart';
+import '../../../widgets/expressive_skeleton.dart';
 
 /// Проигрывание пачки удалённых треков: свести в базу, поставить очередь,
 /// открыть плеер. Одно место на все карточки каталога.
@@ -39,15 +49,22 @@ Future<void> playRemoteTracks(
   final services = ref.read(appServicesProvider);
   final controller = ref.read(playbackControllerProvider);
   final ids = await services.db.tracksDao.ingestAll(tracks);
-  await controller.playQueue(
-    ids,
-    startIndex: shuffle ? shuffleStartIndex(tracks.length) : startIndex,
-    sourceHint: {
-      'kind': kind,
-      if (title != null && title.isNotEmpty) 'title': title,
-    },
+  unawaited(
+    controller
+        .playQueue(
+          ids,
+          startIndex: shuffle ? shuffleStartIndex(tracks.length) : startIndex,
+          sourceHint: {
+            'kind': kind,
+            if (title != null && title.isNotEmpty) 'title': title,
+          },
+        )
+        .then((_) {
+          if (shuffle) {
+            return controller.setShuffle(PlaybackShuffle.shuffled);
+          }
+        }),
   );
-  if (shuffle) await controller.setShuffle(PlaybackShuffle.shuffled);
   openPlayerAfterPlay(router);
 }
 
@@ -74,15 +91,31 @@ class _ArtistScreenState extends ConsumerState<ArtistScreen> {
     final l = AppLocalizations.of(context);
     final brief = ref.watch(artistBriefProvider(widget.artistId));
 
-    return Scaffold(
-      body: brief.when(
-        loading: () => const Center(child: ExpressiveLoader()),
-        error: (error, _) => Center(child: Text(l.dbError('$error'))),
-        data: (artist) {
-          if (artist == null) {
-            return Center(child: Text(l.searchNoResults));
-          }
-          return Stack(
+    return brief.when(
+      loading: () => const _CatalogStatusScaffold(
+        body: _ArtistDetailSkeleton(),
+      ),
+      error: (error, _) => _CatalogStatusScaffold(
+        body: _CatalogStateMessage(
+          icon: Icons.error_outline_rounded,
+          message: l.dbError('$error'),
+          onRetry: () => ref.invalidate(artistBriefProvider(widget.artistId)),
+        ),
+      ),
+      data: (artist) {
+        if (artist == null) {
+          return _CatalogStatusScaffold(
+            body: _CatalogStateMessage(
+              icon: Icons.person_off_rounded,
+              message: l.searchNoResults,
+              onRetry: () =>
+                  ref.invalidate(artistBriefProvider(widget.artistId)),
+            ),
+          );
+        }
+        final topPopular = artist.popular.take(9).toList();
+        return Scaffold(
+          body: Stack(
             children: [
               CustomScrollView(
                 controller: _scroll,
@@ -91,6 +124,8 @@ class _ArtistScreenState extends ConsumerState<ArtistScreen> {
                     child: _ArtistHero(
                       title: artist.name,
                       coverUrl: artist.coverUrl,
+                      listeners: artist.listeners?.toInt(),
+                      trackCount: artist.trackCount,
                       onAvatarTap: artist.coverUrl == null
                           ? null
                           : () => _showArtistPhoto(
@@ -101,132 +136,134 @@ class _ArtistScreenState extends ConsumerState<ArtistScreen> {
                     ),
                   ),
                   SliverToBoxAdapter(
-                    child: Padding(
-                      padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
-                      child: Row(
-                        children: [
-                          FilledButton.icon(
-                            onPressed: artist.popular.isEmpty
-                                ? null
-                                : () => playRemoteTracks(
-                                    context,
-                                    ref,
-                                    artist.popular,
-                                    kind: 'artist',
-                                    title: artist.name,
-                                  ),
-                            icon: const Icon(Icons.play_arrow_rounded),
-                            label: Text(l.collectionPlayAll),
-                          ),
-                          const SizedBox(width: 12),
-                          Expanded(
-                            child: Text(
-                              [
-                                if (artist.trackCount != null)
-                                  l.commonTrackCount(artist.trackCount!),
-                                if (artist.listeners != null)
-                                  l.artistListeners(
-                                    _compact(artist.listeners!.toInt()),
-                                  ),
-                              ].join(' · '),
-                              style: Theme.of(context).textTheme.bodySmall,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
+                    child: ListenableBuilder(
+                      listenable: ArtistBlocklist.instance,
+                      builder: (context, _) {
+                        final blocked = ArtistBlocklist.instance.isBlockedName(
+                          artist.name,
+                        );
+                        return HeroActionRow(
+                          items: [
+                            HeroActionItem(
+                              icon: Icons.play_arrow_rounded,
+                              label: l.commonPlay,
+                              primary: true,
+                              onTap: artist.popular.isEmpty
+                                  ? null
+                                  : () => playRemoteTracks(
+                                      context,
+                                      ref,
+                                      artist.popular,
+                                      kind: 'artist',
+                                      title: artist.name,
+                                    ),
                             ),
-                          ),
-                          ListenableBuilder(
-                            listenable: ArtistBlocklist.instance,
-                            builder: (context, _) {
-                              final blocked = ArtistBlocklist.instance
-                                  .isBlockedName(artist.name);
-                              return IconButton(
-                                tooltip: blocked
-                                    ? l.artistUnblock
-                                    : l.artistBlock,
-                                isSelected: blocked,
-                                icon: const Icon(Icons.block_rounded),
-                                selectedIcon: Icon(
-                                  Icons.block_rounded,
-                                  color: Theme.of(context).colorScheme.error,
-                                ),
-                                onPressed: () => toggleArtistBlock(
-                                  context,
-                                  ref,
-                                  artist.name,
-                                ),
-                              );
-                            },
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                  SliverToBoxAdapter(
-                    child: Padding(
-                      padding: const EdgeInsets.fromLTRB(16, 16, 8, 0),
-                      child: Row(
-                        children: [
-                          Expanded(
-                            child: Text(
-                              l.artistPopularTracks,
-                              style: Theme.of(context).textTheme.headlineSmall,
+                            HeroActionItem(
+                              icon: Icons.shuffle_rounded,
+                              label: l.collectionShuffleAll,
+                              onTap: artist.popular.isEmpty
+                                  ? null
+                                  : () => playRemoteTracks(
+                                      context,
+                                      ref,
+                                      artist.popular,
+                                      kind: 'artist',
+                                      title: artist.name,
+                                      shuffle: true,
+                                    ),
                             ),
-                          ),
-                          TextButton(
-                            onPressed: () => context.push(
-                              Routes.artistTracksFor(widget.artistId),
-                            ),
-                            child: Text(l.artistAllTracks),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                  SliverList.builder(
-                    itemCount: artist.popular.length,
-                    itemBuilder: (context, index) => _RemoteTrackTile(
-                      track: artist.popular[index],
-                      queue: artist.popular,
-                      index: index,
-                      kind: 'artist',
-                      title: artist.name,
-                    ),
-                  ),
-                  if (artist.albums.isNotEmpty || (artist.albumCount ?? 0) > 0)
-                    SliverToBoxAdapter(
-                      child: Padding(
-                        padding: const EdgeInsets.fromLTRB(16, 20, 8, 8),
-                        child: Row(
-                          children: [
-                            Expanded(
-                              child: Text(
-                                l.albumsTitle,
-                                style: Theme.of(context)
-                                    .textTheme
-                                    .headlineSmall,
+                            HeroActionItem(
+                              icon: Icons.share_rounded,
+                              label: l.collectionShare,
+                              onTap: () => shareArtist(
+                                artistId: widget.artistId,
+                                name: artist.name,
                               ),
                             ),
-                            TextButton(
-                              onPressed: () => context.push(
-                                Routes.artistAlbumsFor(widget.artistId),
+                            HeroActionItem(
+                              icon: Icons.block_rounded,
+                              label: blocked
+                                  ? l.artistActionShow
+                                  : l.artistActionHide,
+                              tooltip: blocked
+                                  ? l.artistUnblock
+                                  : l.artistBlock,
+                              active: blocked,
+                              destructive: true,
+                              onTap: () => toggleArtistBlock(
+                                context,
+                                ref,
+                                artist.name,
                               ),
-                              child: Text(l.artistAllAlbums),
                             ),
                           ],
+                        );
+                      },
+                    ),
+                  ),
+                  if (topPopular.isNotEmpty)
+                    SliverToBoxAdapter(
+                      child: _SectionLinkHeader(
+                        title: l.artistPopularTracks,
+                        actionLabel: l.artistAllTracks,
+                        onTap: () => context.push(
+                          Routes.artistTracksFor(widget.artistId),
+                        ),
+                      ),
+                    ),
+                  if (topPopular.length > 3)
+                    SliverToBoxAdapter(
+                      child: _PopularTracksPager(
+                        tracks: topPopular,
+                        queue: artist.popular,
+                        artistName: artist.name,
+                      ),
+                    )
+                  else if (topPopular.isNotEmpty)
+                    SliverList.builder(
+                      itemCount: topPopular.length,
+                      itemBuilder: (context, index) => _RemoteTrackTile(
+                        track: topPopular[index],
+                        queue: artist.popular,
+                        index: index,
+                        kind: 'artist',
+                        title: artist.name,
+                      ),
+                    ),
+                  if (artist.albums.isNotEmpty || (artist.albumCount ?? 0) > 0)
+                    SliverToBoxAdapter(
+                      child: _SectionLinkHeader(
+                        title: l.albumsTitle,
+                        actionLabel: l.artistAllAlbums,
+                        onTap: () => context.push(
+                          Routes.artistAlbumsFor(widget.artistId),
                         ),
                       ),
                     ),
                   if (artist.albums.isNotEmpty)
                     SliverToBoxAdapter(
                       child: SizedBox(
-                        height: 200,
+                        height: ExpressiveAlbumCard.preferredHeight(
+                          context,
+                          156,
+                        ),
                         child: ListView.separated(
                           scrollDirection: Axis.horizontal,
                           padding: const EdgeInsets.symmetric(horizontal: 16),
                           itemCount: artist.albums.length,
                           separatorBuilder: (_, _) => const SizedBox(width: 12),
-                          itemBuilder: (context, index) =>
-                              _AlbumCard(album: artist.albums[index]),
+                          itemBuilder: (context, index) {
+                            final item = artist.albums[index];
+                            return SizedBox(
+                              width: 156,
+                              child: ExpressiveAlbumCard(
+                                album: item,
+                                coverSize: 140,
+                                onTap: () =>
+                                    context.push(Routes.albumFor(item.remoteId)),
+                              ),
+                            );
+                          },
                         ),
                       ),
                     ),
@@ -240,7 +277,7 @@ class _ArtistScreenState extends ConsumerState<ArtistScreen> {
                 child: GlassTopBar(
                   title: artist.name,
                   controller: _scroll,
-                  revealAt: 170,
+                  revealAt: 220,
                   actions: [
                     if (artist.coverUrl != null)
                       IconButton(
@@ -256,9 +293,9 @@ class _ArtistScreenState extends ConsumerState<ArtistScreen> {
                 ),
               ),
             ],
-          );
-        },
-      ),
+          ),
+        );
+      },
     );
   }
 
@@ -266,6 +303,102 @@ class _ArtistScreenState extends ConsumerState<ArtistScreen> {
     if (value < 1000) return '$value';
     if (value < 1000000) return '${(value / 1000).toStringAsFixed(0)}K';
     return '${(value / 1000000).toStringAsFixed(1)}M';
+  }
+}
+
+class _SectionLinkHeader extends StatelessWidget {
+  const _SectionLinkHeader({
+    required this.title,
+    required this.actionLabel,
+    required this.onTap,
+  });
+
+  final String title;
+  final String actionLabel;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 18, 16, 10),
+      child: Row(
+        children: [
+          Expanded(
+            child: Text(
+              title,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: theme.textTheme.headlineSmall?.copyWith(
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ),
+          const SizedBox(width: 8),
+          ExpressiveActionPill(label: actionLabel, onTap: onTap),
+        ],
+      ),
+    );
+  }
+}
+
+/// Трёхстрочные горизонтальные столбцы популярных треков, как в Яндекс Музыке.
+class _PopularTracksPager extends StatefulWidget {
+  const _PopularTracksPager({
+    required this.tracks,
+    required this.queue,
+    required this.artistName,
+  });
+
+  final List<SourceTrack> tracks;
+  final List<SourceTrack> queue;
+  final String artistName;
+
+  @override
+  State<_PopularTracksPager> createState() => _PopularTracksPagerState();
+}
+
+class _PopularTracksPagerState extends State<_PopularTracksPager> {
+  final PageController _controller = PageController(viewportFraction: 0.90);
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final pages = (widget.tracks.length / 3).ceil();
+    final scale = MediaQuery.textScalerOf(context).scale(1).clamp(1.0, 1.35);
+    return SizedBox(
+      height: 244 * scale,
+      child: PageView.builder(
+        controller: _controller,
+        padEnds: false,
+        itemCount: pages,
+        itemBuilder: (context, pageIndex) {
+          final start = pageIndex * 3;
+          final end = (start + 3).clamp(0, widget.tracks.length);
+          return Padding(
+            padding: const EdgeInsets.only(right: 4),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                for (var i = start; i < end; i++)
+                  _RemoteTrackTile(
+                    track: widget.tracks[i],
+                    queue: widget.queue,
+                    index: i,
+                    kind: 'artist',
+                    title: widget.artistName,
+                  ),
+              ],
+            ),
+          );
+        },
+      ),
+    );
   }
 }
 
@@ -278,67 +411,79 @@ class _ArtistBackdrop extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    return Stack(
-      fit: StackFit.expand,
-      children: [
-        BlurredCover(url: coverUrl, opacity: 0.6),
-        // Крупный чёткий аватар: раньше на карточке был только размытый фон,
-        // из-за чего фото артиста выглядело как цветное пятно.
-        if (coverUrl != null)
-          Positioned(
-            top: 34,
-            left: 0,
-            right: 0,
-            child: Center(
-              child: PressableScale(
-                minScale: 0.96,
-                onTap: onAvatarTap,
-                child: Container(
-                  padding: const EdgeInsets.all(4),
-                  decoration: BoxDecoration(
-                    shape: BoxShape.circle,
-                    color: scheme.surface.withValues(alpha: 0.55),
-                    border: Border.all(
-                      color: scheme.onSurface.withValues(alpha: 0.18),
-                    ),
-                    boxShadow: [
-                      BoxShadow(
-                        color: Colors.black.withValues(alpha: 0.35),
-                        blurRadius: 24,
-                        offset: const Offset(0, 10),
-                      ),
-                    ],
-                  ),
-                  child: TrackCover(url: coverUrl, size: 132, radius: 66),
-                ),
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: onAvatarTap,
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          if (coverUrl != null)
+            CachedNetworkImage(
+              imageUrl: coverUrl!,
+              fit: BoxFit.cover,
+              alignment: const Alignment(0, -0.28),
+              placeholder: (_, _) => BlurredCover(url: coverUrl, opacity: 0.4),
+              errorWidget: (_, _, _) =>
+                  Container(color: scheme.surfaceContainerHigh),
+            )
+          else
+            Container(
+              color: scheme.surfaceContainerHigh,
+              child: Icon(
+                Icons.person_rounded,
+                size: 72,
+                color: scheme.onSurfaceVariant.withValues(alpha: 0.4),
+              ),
+            ),
+          DecoratedBox(
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                begin: Alignment.topCenter,
+                end: Alignment.bottomCenter,
+                colors: [
+                  scheme.surface.withValues(alpha: 0.30),
+                  Colors.transparent,
+                  scheme.surface.withValues(alpha: 0.72),
+                  scheme.surface,
+                ],
+                stops: const [0.0, 0.28, 0.78, 1.0],
               ),
             ),
           ),
-        DecoratedBox(
-          decoration: BoxDecoration(
-            gradient: LinearGradient(
-              begin: Alignment.topCenter,
-              end: Alignment.bottomCenter,
-              colors: [Colors.transparent, scheme.surface],
-            ),
-          ),
-        ),
-      ],
+        ],
+      ),
     );
   }
 }
 
 class _ArtistHero extends StatelessWidget {
-  const _ArtistHero({required this.title, this.coverUrl, this.onAvatarTap});
+  const _ArtistHero({
+    required this.title,
+    this.coverUrl,
+    this.listeners,
+    this.trackCount,
+    this.onAvatarTap,
+  });
 
   final String title;
   final String? coverUrl;
+  final int? listeners;
+  final int? trackCount;
   final VoidCallback? onAvatarTap;
 
   @override
   Widget build(BuildContext context) {
+    final l = AppLocalizations.of(context);
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final topInset = MediaQuery.paddingOf(context).top;
+    final meta = [
+      if (listeners != null) l.artistListeners(_ArtistScreenState._compact(listeners!)),
+      if (trackCount != null) l.commonTrackCount(trackCount!),
+    ].join(' · ');
+
     return SizedBox(
-      height: 260,
+      height: topInset + 276,
       child: Stack(
         fit: StackFit.expand,
         children: [
@@ -349,55 +494,50 @@ class _ArtistHero extends StatelessWidget {
             ),
           ),
           Positioned(
-            left: 16,
-            right: 16,
-            bottom: 14,
-            child: Text(
-              title,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: Theme.of(context).textTheme.headlineMedium
-                  ?.copyWith(fontWeight: FontWeight.w600),
+            left: 20,
+            right: 20,
+            bottom: 10,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  title,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  textAlign: TextAlign.center,
+                  style: theme.textTheme.headlineMedium?.copyWith(
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                if (meta.isNotEmpty) ...[
+                  const SizedBox(height: 6),
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Icon(
+                        Icons.headphones_rounded,
+                        size: 15,
+                        color: scheme.onSurfaceVariant,
+                      ),
+                      const SizedBox(width: 6),
+                      Flexible(
+                        child: Text(
+                          meta,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            color: scheme.onSurfaceVariant,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ],
             ),
           ),
         ],
-      ),
-    );
-  }
-}
-
-class _AlbumCard extends StatelessWidget {
-  const _AlbumCard({required this.album});
-
-  final AlbumBrief album;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    return SizedBox(
-      width: 140,
-      child: PressableScale(
-        onTap: () => context.push(Routes.albumFor(album.remoteId)),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            TrackCover(url: album.coverUrl, size: 140, radius: 16),
-            const SizedBox(height: 8),
-            Text(
-              album.title,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: theme.textTheme.titleMedium,
-            ),
-            Text(
-              [
-                if (album.year != null) '${album.year}',
-                if (album.trackCount != null) '${album.trackCount}',
-              ].join(' · '),
-              style: theme.textTheme.bodySmall,
-            ),
-          ],
-        ),
       ),
     );
   }
@@ -420,38 +560,82 @@ class ArtistTracksScreen extends ConsumerWidget {
         slivers: [
           SliverAppBar(
             pinned: true,
+            leadingWidth: 64,
             backgroundColor: Theme.of(context).colorScheme.surface,
-            leading: IconButton(
-              tooltip: l.playerBack,
-              icon: const Icon(Icons.arrow_back_rounded),
-              onPressed: () => context.pop(),
+            surfaceTintColor: Colors.transparent,
+            leading: Padding(
+              padding: const EdgeInsets.only(left: 12),
+              child: Center(
+                child: ExpressiveBackButton(onPressed: () => context.pop()),
+              ),
             ),
             title: Text(l.artistAllTracks),
-            titleTextStyle: Theme.of(context).textTheme.headlineSmall,
+            titleTextStyle: Theme.of(
+              context,
+            ).textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w700),
           ),
-          tracks.when(
-            loading: () => const SliverFillRemaining(
-              hasScrollBody: false,
-              child: Center(child: ExpressiveLoader()),
-            ),
-            error: (error, _) => SliverFillRemaining(
-              hasScrollBody: false,
-              child: Center(child: Text(l.dbError('$error'))),
-            ),
-            data: (list) => list.isEmpty
-                ? SliverFillRemaining(
-                    hasScrollBody: false,
-                    child: Center(child: Text(l.searchNoResults)),
-                  )
-                : SliverList.builder(
-                    itemCount: list.length,
-                    itemBuilder: (context, index) => _RemoteTrackTile(
-                      track: list[index],
-                      queue: list,
-                      index: index,
-                      kind: 'artist',
-                    ),
+          ...tracks.when(
+            loading: () => const [
+              SliverToBoxAdapter(
+                child: SkeletonPulseScope(
+                  child: Padding(
+                    padding: EdgeInsets.only(top: 8, bottom: 24),
+                    child: SkeletonTrackList(count: 8),
                   ),
+                ),
+              ),
+            ],
+            error: (error, _) => [
+              SliverFillRemaining(
+                hasScrollBody: false,
+                child: _CatalogStateMessage(
+                  icon: Icons.error_outline_rounded,
+                  message: l.dbError('$error'),
+                  onRetry: () => ref.invalidate(artistTracksProvider(artistId)),
+                ),
+              ),
+            ],
+            data: (list) => list.isEmpty
+                ? [
+                    SliverFillRemaining(
+                      hasScrollBody: false,
+                      child: _CatalogStateMessage(
+                        icon: Icons.music_off_rounded,
+                        message: l.searchNoResults,
+                      ),
+                    ),
+                  ]
+                : [
+                    SliverToBoxAdapter(
+                      child: Padding(
+                        padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
+                        child: PlayShuffleRow(
+                          onPlay: () => playRemoteTracks(
+                            context,
+                            ref,
+                            list,
+                            kind: 'artist',
+                          ),
+                          onShuffle: () => playRemoteTracks(
+                            context,
+                            ref,
+                            list,
+                            kind: 'artist',
+                            shuffle: true,
+                          ),
+                        ),
+                      ),
+                    ),
+                    SliverList.builder(
+                      itemCount: list.length,
+                      itemBuilder: (context, index) => _RemoteTrackTile(
+                        track: list[index],
+                        queue: list,
+                        index: index,
+                        kind: 'artist',
+                      ),
+                    ),
+                  ],
           ),
           const SliverBottomInset(),
         ],
@@ -476,85 +660,88 @@ class ArtistAlbumsScreen extends ConsumerWidget {
         slivers: [
           SliverAppBar(
             pinned: true,
+            leadingWidth: 64,
             backgroundColor: Theme.of(context).colorScheme.surface,
-            leading: IconButton(
-              tooltip: l.playerBack,
-              icon: const Icon(Icons.arrow_back_rounded),
-              onPressed: () => context.pop(),
+            surfaceTintColor: Colors.transparent,
+            leading: Padding(
+              padding: const EdgeInsets.only(left: 12),
+              child: Center(
+                child: ExpressiveBackButton(onPressed: () => context.pop()),
+              ),
             ),
             title: Text(l.artistAllAlbums),
-            titleTextStyle: Theme.of(context).textTheme.headlineSmall,
+            titleTextStyle: Theme.of(
+              context,
+            ).textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w700),
           ),
           albums.when(
-            loading: () => const SliverFillRemaining(
-              hasScrollBody: false,
-              child: Center(child: ExpressiveLoader()),
+            loading: () => const SliverToBoxAdapter(
+              child: _CatalogAlbumGridSkeleton(),
             ),
             error: (error, _) => SliverFillRemaining(
               hasScrollBody: false,
-              child: Center(child: Text(l.dbError('$error'))),
+              child: _CatalogStateMessage(
+                icon: Icons.error_outline_rounded,
+                message: l.dbError('$error'),
+                onRetry: () => ref.invalidate(artistAlbumsProvider(artistId)),
+              ),
             ),
             data: (list) => list.isEmpty
                 ? SliverFillRemaining(
                     hasScrollBody: false,
-                    child: Center(child: Text(l.searchNoResults)),
-                  )
-                : SliverPadding(
-                    padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
-                    sliver: SliverGrid(
-                      gridDelegate:
-                          const SliverGridDelegateWithFixedCrossAxisCount(
-                            crossAxisCount: 2,
-                            mainAxisSpacing: 14,
-                            crossAxisSpacing: 12,
-                            childAspectRatio: 0.72,
-                          ),
-                      delegate: SliverChildBuilderDelegate(
-                        childCount: list.length,
-                        (context, index) =>
-                            _ArtistAlbumTile(album: list[index]),
-                      ),
+                    child: _CatalogStateMessage(
+                      icon: Icons.album_outlined,
+                      message: l.searchNoResults,
                     ),
+                  )
+                : SliverLayoutBuilder(
+                    builder: (context, constraints) {
+                      const horizontalPadding = 16.0;
+                      const crossAxisSpacing = 12.0;
+                      final cardWidth =
+                          (constraints.crossAxisExtent -
+                              horizontalPadding * 2 -
+                              crossAxisSpacing) /
+                          2;
+                      final coverSize = (cardWidth - 16).clamp(64.0, 400.0);
+                      return SliverPadding(
+                        padding: const EdgeInsets.fromLTRB(
+                          horizontalPadding,
+                          8,
+                          horizontalPadding,
+                          16,
+                        ),
+                        sliver: SliverGrid(
+                          gridDelegate:
+                              SliverGridDelegateWithFixedCrossAxisCount(
+                                crossAxisCount: 2,
+                                mainAxisSpacing: 12,
+                                crossAxisSpacing: crossAxisSpacing,
+                                mainAxisExtent:
+                                    ExpressiveAlbumCard.preferredHeight(
+                                      context,
+                                      cardWidth,
+                                    ),
+                              ),
+                          delegate: SliverChildBuilderDelegate(
+                            childCount: list.length,
+                            (context, index) {
+                              final album = list[index];
+                              return ExpressiveAlbumCard(
+                                album: album,
+                                coverSize: coverSize,
+                                onTap: () =>
+                                    context.push(Routes.albumFor(album.remoteId)),
+                              );
+                            },
+                          ),
+                        ),
+                      );
+                    },
                   ),
           ),
           const SliverBottomInset(),
         ],
-      ),
-    );
-  }
-}
-
-class _ArtistAlbumTile extends StatelessWidget {
-  const _ArtistAlbumTile({required this.album});
-
-  final AlbumBrief album;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    return PressableScale(
-      onTap: () => context.push(Routes.albumFor(album.remoteId)),
-      child: LayoutBuilder(
-        builder: (context, constraints) => Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            TrackCover(url: album.coverUrl, size: constraints.maxWidth),
-            const SizedBox(height: 8),
-            Text(
-              album.title,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: theme.textTheme.titleMedium,
-            ),
-            Text(
-              [
-                if (album.year != null) '${album.year}',
-                if (album.trackCount != null) '${album.trackCount}',
-              ].join(' · '),
-              style: theme.textTheme.bodySmall,
-            ),
-          ],
-        ),
       ),
     );
   }
@@ -635,6 +822,15 @@ class AlbumScreen extends ConsumerStatefulWidget {
 
 class _AlbumScreenState extends ConsumerState<AlbumScreen> {
   final ScrollController _scroll = ScrollController();
+  bool? _likedOverride;
+
+  @override
+  void didUpdateWidget(covariant AlbumScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.albumId != widget.albumId) {
+      _likedOverride = null;
+    }
+  }
 
   @override
   void dispose() {
@@ -642,58 +838,193 @@ class _AlbumScreenState extends ConsumerState<AlbumScreen> {
     super.dispose();
   }
 
+  Future<void> _toggleAlbumLike(AlbumSnapshot album, bool nextLiked) async {
+    final l = AppLocalizations.of(context);
+    final messenger = ScaffoldMessenger.of(context);
+    final services = ref.read(appServicesProvider);
+    setState(() => _likedOverride = nextLiked);
+
+    await setAlbumLikeLocal(services, album, nextLiked);
+    if (!mounted) return;
+    ref.invalidate(albumLikedProvider(widget.albumId));
+    ref.invalidate(likedAlbumsProvider);
+    messenger
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: Text(nextLiked ? l.albumLikeAdded : l.albumLikeRemoved),
+        ),
+      );
+    unawaited(
+      syncAlbumLikeRemote(services, widget.albumId, nextLiked).then((synced) {
+        if (!synced && services.yandex != null && mounted) {
+          messenger
+            ..hideCurrentSnackBar()
+            ..showSnackBar(
+              SnackBar(
+                content: Text(
+                  '${nextLiked ? l.albumLikeAdded : l.albumLikeRemoved} · ${l.feedbackLocalOnly}',
+                ),
+              ),
+            );
+        }
+      }),
+    );
+  }
+
+  Future<void> _downloadAlbum(AlbumSnapshot album) async {
+    if (album.tracks.isEmpty) return;
+    final l = AppLocalizations.of(context);
+    final messenger = ScaffoldMessenger.of(context);
+    final services = ref.read(appServicesProvider);
+    final ids = await services.db.tracksDao.ingestAll(album.tracks);
+    if (!mounted) return;
+    final queued = await ref
+        .read(downloadControllerProvider.notifier)
+        .downloadAllTracks(ids);
+    if (!mounted) return;
+    messenger
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(l.collectionDownloadQueued(queued))));
+  }
+
   @override
   Widget build(BuildContext context) {
     final l = AppLocalizations.of(context);
     final album = ref.watch(albumProvider(widget.albumId));
+    final dbLiked = ref.watch(albumLikedProvider(widget.albumId)).value;
+    final liked = _likedOverride ?? dbLiked ?? false;
 
-    return Scaffold(
-      body: album.when(
-        loading: () => const Center(child: ExpressiveLoader()),
-        error: (error, _) => Center(child: Text(l.dbError('$error'))),
-        data: (value) {
-          if (value == null) return Center(child: Text(l.searchNoResults));
-          return Stack(
+    return album.when(
+      loading: () => const _CatalogStatusScaffold(
+        body: _AlbumDetailSkeleton(),
+      ),
+      error: (error, _) => _CatalogStatusScaffold(
+        body: _CatalogStateMessage(
+          icon: Icons.error_outline_rounded,
+          message: l.dbError('$error'),
+          onRetry: () => ref.invalidate(albumProvider(widget.albumId)),
+        ),
+      ),
+      data: (value) {
+        if (value == null) {
+          return _CatalogStatusScaffold(
+            body: _CatalogStateMessage(
+              icon: Icons.album_outlined,
+              message: l.searchNoResults,
+              onRetry: () => ref.invalidate(albumProvider(widget.albumId)),
+            ),
+          );
+        }
+        final theme = Theme.of(context);
+        final metaParts = <String>[
+          if (value.year != null) '${value.year}',
+          l.commonTrackCount(value.tracks.length),
+        ];
+        return Scaffold(
+          body: Stack(
             children: [
               CustomScrollView(
                 controller: _scroll,
                 slivers: [
-                  SliverToBoxAdapter(child: _AlbumHero(album: value)),
+                  SliverToBoxAdapter(
+                    child: CoverHeroBackdrop(
+                      coverUrl: value.coverUrl,
+                      coverSize: 196,
+                      coverRadius: 22,
+                    ),
+                  ),
                   SliverToBoxAdapter(
                     child: Padding(
-                      padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
-                      child: Row(
+                      padding: const EdgeInsets.fromLTRB(20, 4, 20, 4),
+                      child: Column(
                         children: [
-                          FilledButton.icon(
-                            onPressed: value.tracks.isEmpty
-                                ? null
-                                : () => playRemoteTracks(
-                                    context,
-                                    ref,
-                                    value.tracks,
-                                    kind: 'album',
-                                    title: value.title,
-                                  ),
-                            icon: const Icon(Icons.play_arrow_rounded),
-                            label: Text(l.collectionPlayAll),
-                          ),
-                          const SizedBox(width: 12),
-                          Expanded(
-                            child: Text(
-                              [
-                                value.artists.join(', '),
-                                if (value.year != null) '${value.year}',
-                                l.commonTrackCount(value.tracks.length),
-                              ].where((part) => part.isNotEmpty).join(' · '),
-                              style: Theme.of(context).textTheme.bodySmall,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
+                          Text(
+                            value.title,
+                            textAlign: TextAlign.center,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: theme.textTheme.headlineSmall?.copyWith(
+                              fontWeight: FontWeight.w700,
                             ),
+                          ),
+                          const SizedBox(height: 6),
+                          Wrap(
+                            alignment: WrapAlignment.center,
+                            crossAxisAlignment: WrapCrossAlignment.center,
+                            spacing: 6,
+                            runSpacing: 2,
+                            children: [
+                              if (value.artists.isNotEmpty)
+                                _AlbumArtistsLinks(
+                                  artists: value.artists,
+                                  artistIds: value.artistIds,
+                                ),
+                              if (metaParts.isNotEmpty)
+                                Text(
+                                  [
+                                    if (value.artists.isNotEmpty) '·',
+                                    metaParts.join(' · '),
+                                  ].join(' '),
+                                  style: theme.textTheme.bodySmall?.copyWith(
+                                    color: theme.colorScheme.onSurfaceVariant,
+                                  ),
+                                ),
+                            ],
                           ),
                         ],
                       ),
                     ),
                   ),
+                  SliverToBoxAdapter(
+                    child: HeroActionRow(
+                      items: [
+                        HeroActionItem(
+                          icon: Icons.download_rounded,
+                          label: l.playerDownload,
+                          tooltip: l.collectionDownloadAllLikes,
+                          onTap: value.tracks.isEmpty
+                              ? null
+                              : () => _downloadAlbum(value),
+                        ),
+                        HeroActionItem(
+                          icon: liked
+                              ? Icons.favorite_rounded
+                              : Icons.favorite_outline_rounded,
+                          label: l.menuLike,
+                          tooltip: liked ? l.commonUnlike : l.commonLike,
+                          active: liked,
+                          feedbackKind: FeedbackAnimKind.like,
+                          feedbackItemKey: value.remoteId,
+                          onTap: () => _toggleAlbumLike(value, !liked),
+                        ),
+                        HeroActionItem(
+                          icon: Icons.share_rounded,
+                          label: l.collectionShare,
+                          onTap: () => shareAlbum(
+                            albumId: value.remoteId,
+                            title: value.title,
+                            artists: value.artists,
+                          ),
+                        ),
+                        HeroActionItem(
+                          icon: Icons.play_arrow_rounded,
+                          label: l.commonPlay,
+                          primary: true,
+                          onTap: value.tracks.isEmpty
+                              ? null
+                              : () => playRemoteTracks(
+                                  context,
+                                  ref,
+                                  value.tracks,
+                                  kind: 'album',
+                                  title: value.title,
+                                ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SliverToBoxAdapter(child: SizedBox(height: 6)),
                   SliverList.builder(
                     itemCount: value.tracks.length,
                     itemBuilder: (context, index) => _RemoteTrackTile(
@@ -714,8 +1045,21 @@ class _AlbumScreenState extends ConsumerState<AlbumScreen> {
                 child: GlassTopBar(
                   title: value.title,
                   controller: _scroll,
-                  revealAt: 210,
+                  revealAt: 300,
                   actions: [
+                    if (value.tracks.isNotEmpty)
+                      IconButton(
+                        tooltip: l.collectionShuffleAll,
+                        icon: const Icon(Icons.shuffle_rounded),
+                        onPressed: () => playRemoteTracks(
+                          context,
+                          ref,
+                          value.tracks,
+                          kind: 'album',
+                          title: value.title,
+                          shuffle: true,
+                        ),
+                      ),
                     if (value.tracks.isNotEmpty)
                       IconButton(
                         tooltip: l.trackListCopy,
@@ -727,72 +1071,9 @@ class _AlbumScreenState extends ConsumerState<AlbumScreen> {
                 ),
               ),
             ],
-          );
-        },
-      ),
-    );
-  }
-}
-
-class _AlbumHero extends StatelessWidget {
-  const _AlbumHero({required this.album});
-
-  final AlbumSnapshot album;
-
-  @override
-  Widget build(BuildContext context) {
-    return SizedBox(
-      height: 300,
-      child: Stack(
-        fit: StackFit.expand,
-        children: [
-          ClipRect(child: _AlbumBackdrop(album: album)),
-          Positioned(
-            left: 16,
-            right: 16,
-            bottom: 14,
-            child: Text(
-              album.title,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: Theme.of(context).textTheme.headlineMedium
-                  ?.copyWith(fontWeight: FontWeight.w600),
-            ),
           ),
-        ],
-      ),
-    );
-  }
-}
-
-class _AlbumBackdrop extends StatelessWidget {
-  const _AlbumBackdrop({required this.album});
-
-  final AlbumSnapshot album;
-
-  @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    return Stack(
-      fit: StackFit.expand,
-      children: [
-        BlurredCover(url: album.coverUrl, opacity: 0.55),
-        Center(
-          child: Padding(
-            padding: const EdgeInsets.only(bottom: 28),
-            child: TrackCover(url: album.coverUrl, size: 168, radius: 18),
-          ),
-        ),
-        DecoratedBox(
-          decoration: BoxDecoration(
-            gradient: LinearGradient(
-              begin: Alignment.topCenter,
-              end: Alignment.bottomCenter,
-              colors: [Colors.transparent, scheme.surface],
-            ),
-          ),
-        ),
-      ],
+        );
+      },
     );
   }
 }
@@ -819,128 +1100,177 @@ class _ChartScreenState extends ConsumerState<ChartScreen> {
     final chart = ref.watch(chartProvider);
 
     if (chart.isLoading && chart.value == null) {
-      return Scaffold(
-        appBar: AppBar(title: Text(l.chartTitle)),
-        body: const Center(child: ExpressiveLoader()),
+      return _CatalogStatusScaffold(
+        title: l.chartTitle,
+        body: const _ChartPageSkeleton(),
       );
     }
     if (chart.hasError && chart.value == null) {
-      return Scaffold(
-        appBar: AppBar(title: Text(l.chartTitle)),
-        body: Center(child: Text(l.dbError('${chart.error}'))),
+      return _CatalogStatusScaffold(
+        title: l.chartTitle,
+        body: _CatalogStateMessage(
+          icon: Icons.error_outline_rounded,
+          message: l.dbError('${chart.error}'),
+          onRetry: () => ref.invalidate(chartProvider),
+        ),
       );
     }
 
     final entries = chart.value ?? const <ChartEntry>[];
     if (entries.isEmpty) {
-      return Scaffold(
-        appBar: AppBar(title: Text(l.chartTitle)),
-        body: Center(child: Text(l.searchNoResults)),
+      return _CatalogStatusScaffold(
+        title: l.chartTitle,
+        body: _CatalogStateMessage(
+          icon: Icons.trending_up_rounded,
+          message: l.searchNoResults,
+          onRetry: () => ref.invalidate(chartProvider),
+        ),
       );
     }
+
+    final tracks = [for (final entry in entries) entry.track];
     final covers = [
       for (final entry in entries)
         if (entry.track.coverUrl != null) entry.track.coverUrl!,
     ].take(4).toList();
-    final scheme = Theme.of(context).colorScheme;
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final topEntry = entries.first;
+    final restCount = entries.length - 1;
 
     return Scaffold(
       body: Stack(
-        fit: StackFit.expand,
         children: [
-          if (covers.isNotEmpty) BlurredCover(url: covers.first, opacity: 0.14),
-          // Тот же мост, что и на плейлисте: иначе низ hero обрывается
-          // тёмной полосой над списком.
-          Positioned(
-            top: 0,
-            left: 0,
-            right: 0,
-            height: 470,
-            child: IgnorePointer(
-              child: DecoratedBox(
-                decoration: BoxDecoration(
-                  gradient: LinearGradient(
-                    begin: Alignment.topCenter,
-                    end: Alignment.bottomCenter,
-                    colors: [
-                      scheme.surface,
-                      scheme.surface,
-                      scheme.surface.withValues(alpha: 0),
-                    ],
-                    stops: const [0, 380 / 470, 1],
-                  ),
-                ),
-              ),
-            ),
-          ),
           CustomScrollView(
             controller: _scroll,
             slivers: [
               SliverToBoxAdapter(
-                child: _ChartHero(entries: entries, covers: covers),
+                child: CoverHeroBackdrop(
+                  coverUrl: covers.isNotEmpty ? covers.first : null,
+                  glowColor: scheme.primary,
+                  coverSize: 196,
+                  coverRadius: 22,
+                  coverChild: covers.isEmpty
+                      ? ColoredBox(
+                          color: scheme.surfaceContainerHigh,
+                          child: Icon(
+                            Icons.trending_up_rounded,
+                            color: scheme.primary,
+                            size: 56,
+                          ),
+                        )
+                      : _ChartMosaic(covers: covers),
+                ),
               ),
               SliverToBoxAdapter(
                 child: Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+                  padding: const EdgeInsets.fromLTRB(20, 4, 20, 4),
                   child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      SectionHeader(title: l.collectionCount(entries.length)),
-                      const SizedBox(height: 10),
-                      PlayShuffleRow(
-                        onPlay: () => playRemoteTracks(
-                          context,
-                          ref,
-                          [for (final entry in entries) entry.track],
-                          kind: 'chart',
-                          title: l.discoverChart,
+                      Text(
+                        l.discoverChart,
+                        textAlign: TextAlign.center,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.headlineSmall?.copyWith(
+                          fontWeight: FontWeight.w700,
                         ),
-                        onShuffle: () => playRemoteTracks(
-                          context,
-                          ref,
-                          [for (final entry in entries) entry.track],
-                          kind: 'chart',
-                          title: l.discoverChart,
-                          shuffle: true,
+                      ),
+                      const SizedBox(height: 6),
+                      Text(
+                        l.chartSubtitle,
+                        textAlign: TextAlign.center,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.bodyMedium?.copyWith(
+                          color: scheme.onSurfaceVariant,
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 4,
+                        ),
+                        decoration: BoxDecoration(
+                          color: scheme.surfaceContainerHigh,
+                          borderRadius: BorderRadius.circular(100),
+                        ),
+                        child: Text(
+                          l.commonTrackCount(entries.length),
+                          style: theme.textTheme.labelMedium?.copyWith(
+                            color: scheme.onSurfaceVariant,
+                            fontWeight: FontWeight.w600,
+                          ),
                         ),
                       ),
                     ],
                   ),
                 ),
               ),
-              SliverList.builder(
-                itemCount: entries.length,
-                itemBuilder: (context, index) => ListTile(
-                  leading: ChartRankCover(
-                    position: entries[index].position,
-                    coverUrl: entries[index].track.coverUrl,
-                    size: 56,
-                    radius: 10,
-                  ),
-                  title: Text(
-                    entries[index].track.title,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                  subtitle: Text(
-                    entries[index].track.artists.join(', '),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                  trailing: RemoteTrackActions(
-                    track: entries[index].track,
-                    showDownload: false,
-                  ),
-                  onTap: () => playRemoteTracks(
-                    context,
-                    ref,
-                    [for (final entry in entries) entry.track],
-                    startIndex: index,
-                    kind: 'chart',
-                    title: l.discoverChart,
+              SliverToBoxAdapter(
+                child: HeroActionRow(
+                  items: [
+                    HeroActionItem(
+                      icon: Icons.play_arrow_rounded,
+                      label: l.commonPlay,
+                      primary: true,
+                      onTap: () => playRemoteTracks(
+                        context,
+                        ref,
+                        tracks,
+                        kind: 'chart',
+                        title: l.discoverChart,
+                      ),
+                    ),
+                    HeroActionItem(
+                      icon: Icons.shuffle_rounded,
+                      label: l.collectionShuffleAll,
+                      onTap: () => playRemoteTracks(
+                        context,
+                        ref,
+                        tracks,
+                        kind: 'chart',
+                        title: l.discoverChart,
+                        shuffle: true,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              SliverPadding(
+                padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+                sliver: SliverToBoxAdapter(
+                  child: _ChartTrackCard(
+                    entry: topEntry,
+                    queue: tracks,
+                    index: 0,
+                    chartTitle: l.discoverChart,
+                    highlighted: true,
                   ),
                 ),
               ),
+              if (restCount > 0)
+                SliverPadding(
+                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 4),
+                  sliver: SliverList.builder(
+                    itemCount: restCount,
+                    itemBuilder: (context, offset) {
+                      final index = offset + 1;
+                      return Padding(
+                        padding: const EdgeInsets.only(bottom: 4),
+                        child: _ChartTrackCard(
+                          entry: entries[index],
+                          queue: tracks,
+                          index: index,
+                          chartTitle: l.discoverChart,
+                          isFirstInGroup: offset == 0,
+                          isLastInGroup: offset == restCount - 1,
+                        ),
+                      );
+                    },
+                  ),
+                ),
               const SliverBottomInset(),
             ],
           ),
@@ -951,94 +1281,24 @@ class _ChartScreenState extends ConsumerState<ChartScreen> {
             child: GlassTopBar(
               title: l.discoverChart,
               controller: _scroll,
-              revealAt: 260,
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-/// Шапка чарта как у плейлиста: большая обложка на размытом фоне.
-class _ChartHero extends StatelessWidget {
-  const _ChartHero({required this.entries, required this.covers});
-
-  final List<ChartEntry> entries;
-  final List<String> covers;
-
-  @override
-  Widget build(BuildContext context) {
-    final l = AppLocalizations.of(context);
-    final scheme = Theme.of(context).colorScheme;
-    return SizedBox(
-      height: 380,
-      child: Stack(
-        fit: StackFit.expand,
-        children: [
-          if (covers.isNotEmpty)
-            ClipRect(child: BlurredCover(url: covers.first, opacity: 0.5)),
-          DecoratedBox(
-            decoration: BoxDecoration(
-              gradient: LinearGradient(
-                begin: Alignment.topCenter,
-                end: Alignment.bottomCenter,
-                colors: [Colors.transparent, scheme.surface],
-                stops: const [0.62, 1],
-              ),
-            ),
-          ),
-          Positioned(
-            top: 76,
-            left: 0,
-            right: 0,
-            child: Center(
-              child: Container(
-                width: 200,
-                height: 200,
-                clipBehavior: Clip.antiAlias,
-                decoration: BoxDecoration(
-                  color: scheme.surfaceContainerHigh,
-                  borderRadius: BorderRadius.circular(22),
-                  boxShadow: [
-                    BoxShadow(
-                      color: Colors.black.withValues(alpha: 0.28),
-                      blurRadius: 26,
-                      offset: const Offset(0, 12),
-                    ),
-                  ],
+              revealAt: 300,
+              actions: [
+                IconButton(
+                  tooltip: l.collectionShuffleAll,
+                  icon: const Icon(Icons.shuffle_rounded),
+                  onPressed: () => playRemoteTracks(
+                    context,
+                    ref,
+                    tracks,
+                    kind: 'chart',
+                    title: l.discoverChart,
+                    shuffle: true,
+                  ),
                 ),
-                child: covers.isEmpty
-                    ? Icon(
-                        Icons.trending_up_rounded,
-                        color: scheme.primary,
-                        size: 56,
-                      )
-                    : _ChartMosaic(covers: covers),
-              ),
-            ),
-          ),
-          Positioned(
-            left: 16,
-            right: 16,
-            bottom: 14,
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text(
-                  l.discoverChart,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: Theme.of(context).textTheme.headlineMedium
-                      ?.copyWith(fontWeight: FontWeight.w600),
-                ),
-                const SizedBox(height: 4),
-                Text(
-                  l.chartSubtitle,
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: Theme.of(context).textTheme.bodySmall,
+                IconButton(
+                  tooltip: l.trackListCopy,
+                  icon: const Icon(Icons.content_copy_rounded),
+                  onPressed: () => copyRemoteTrackList(context, tracks),
                 ),
               ],
             ),
@@ -1074,7 +1334,277 @@ class _ChartMosaic extends StatelessWidget {
   }
 }
 
-/// Строка удалённого трека с меню «три точки» справа, как в Я.Музыке.
+class _ChartTrackCard extends ConsumerWidget {
+  const _ChartTrackCard({
+    required this.entry,
+    required this.queue,
+    required this.index,
+    required this.chartTitle,
+    this.highlighted = false,
+    this.isFirstInGroup = false,
+    this.isLastInGroup = false,
+  });
+
+  final ChartEntry entry;
+  final List<SourceTrack> queue;
+  final int index;
+  final String chartTitle;
+  final bool highlighted;
+  final bool isFirstInGroup;
+  final bool isLastInGroup;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final track = entry.track;
+    final isCurrent = ref.watch(
+      playerSnapshotProviderValue.select(
+        (s) => s.current?.matchesRemote(track.ref) ?? false,
+      ),
+    );
+    final aiReady = ref.watch(aiBadgeReadyProvider).hasValue;
+    final isAi =
+        aiReady &&
+        AiFilter.instance.isAiRow(
+          track.title,
+          track.mainArtist,
+          track.artistIds,
+          allArtists: track.artists,
+        );
+    final outer = Motion.of(context).prefs.corner.radius.clamp(14.0, 22.0);
+    final BorderRadius cardRadius = highlighted
+        ? BorderRadius.circular(outer)
+        : BorderRadius.vertical(
+            top: Radius.circular(isFirstInGroup ? outer : 10),
+            bottom: Radius.circular(isLastInGroup ? outer : 10),
+          );
+    final cardColor = highlighted
+        ? Color.lerp(scheme.primaryContainer, scheme.surfaceContainerHigh, 0.35)!
+        : (isCurrent
+              ? scheme.primaryContainer.withValues(alpha: 0.35)
+              : expressiveCardColor(scheme));
+    final coverRadius = (outer - 6).clamp(8.0, 14.0);
+
+    final Widget rankWidget = switch (entry.position) {
+      1 => ExpressiveShapeBadge(
+        size: 36,
+        lobes: 12,
+        depth: 0.05,
+        backgroundColor: scheme.primary,
+        child: Text(
+          '1',
+          style: theme.textTheme.labelLarge?.copyWith(
+            color: scheme.onPrimary,
+            fontWeight: FontWeight.w800,
+          ),
+        ),
+      ),
+      2 || 3 => ExpressiveShapeBadge(
+        size: 32,
+        lobes: entry.position == 2 ? 8 : 6,
+        depth: 0.07,
+        backgroundColor: entry.position == 2
+            ? scheme.secondaryContainer
+            : scheme.tertiaryContainer,
+        child: Text(
+          '${entry.position}',
+          style: theme.textTheme.labelMedium?.copyWith(
+            color: entry.position == 2
+                ? scheme.onSecondaryContainer
+                : scheme.onTertiaryContainer,
+            fontWeight: FontWeight.w800,
+          ),
+        ),
+      ),
+      _ => SizedBox(
+        width: 32,
+        child: Center(
+          child: Text(
+            '${entry.position}',
+            style: theme.textTheme.labelLarge?.copyWith(
+              color: isCurrent ? scheme.primary : scheme.onSurfaceVariant,
+              fontWeight: FontWeight.w700,
+              fontFeatures: const [FontFeature.tabularFigures()],
+            ),
+          ),
+        ),
+      ),
+    };
+
+    return PressableScale(
+      minScale: 0.985,
+      onTap: () => playRemoteTracks(
+        context,
+        ref,
+        queue,
+        startIndex: index,
+        kind: 'chart',
+        title: chartTitle,
+      ),
+      child: Material(
+        color: cardColor,
+        borderRadius: cardRadius,
+        clipBehavior: Clip.antiAlias,
+        child: Padding(
+          padding: EdgeInsets.fromLTRB(
+            highlighted ? 12 : 10,
+            highlighted ? 12 : 9,
+            4,
+            highlighted ? 12 : 9,
+          ),
+          child: Row(
+            children: [
+              rankWidget,
+              const SizedBox(width: 10),
+              PlayingCoverBadge(
+                playing: isCurrent,
+                child: TrackCover(
+                  url: track.coverUrl,
+                  size: highlighted ? 54 : 50,
+                  radius: coverRadius,
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Row(
+                      children: [
+                        Flexible(
+                          child: Text(
+                            track.title,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: theme.textTheme.titleMedium?.copyWith(
+                              color: isCurrent
+                                  ? scheme.primary
+                                  : (highlighted
+                                        ? scheme.onPrimaryContainer
+                                        : scheme.onSurface),
+                              fontWeight: isCurrent || highlighted
+                                  ? FontWeight.w700
+                                  : FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                        if (track.explicitFlag || isAi) ...[
+                          const SizedBox(width: 6),
+                          TrackBadges(
+                            explicit: track.explicitFlag,
+                            ai: isAi,
+                          ),
+                        ],
+                      ],
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      track.artists.join(', '),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.bodyMedium?.copyWith(
+                        color: highlighted
+                            ? scheme.onPrimaryContainer.withValues(alpha: 0.8)
+                            : scheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              RemoteTrackActions(track: track, showDownload: false),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _CatalogStatusScaffold extends StatelessWidget {
+  const _CatalogStatusScaffold({this.title = '', required this.body});
+
+  final String title;
+  final Widget body;
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        leadingWidth: 64,
+        backgroundColor: Theme.of(context).colorScheme.surface,
+        surfaceTintColor: Colors.transparent,
+        leading: Padding(
+          padding: const EdgeInsets.only(left: 12),
+          child: Center(
+            child: ExpressiveBackButton(onPressed: () => context.pop()),
+          ),
+        ),
+        title: title.isEmpty ? null : Text(title),
+        titleTextStyle: Theme.of(
+          context,
+        ).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w700),
+      ),
+      body: body,
+    );
+  }
+}
+
+class _CatalogStateMessage extends StatelessWidget {
+  const _CatalogStateMessage({
+    required this.icon,
+    required this.message,
+    this.onRetry,
+  });
+
+  final IconData icon;
+  final String message;
+  final VoidCallback? onRetry;
+
+  @override
+  Widget build(BuildContext context) {
+    final l = AppLocalizations.of(context);
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ExpressiveShapeBadge(
+              size: 72,
+              lobes: 9,
+              depth: 0.08,
+              backgroundColor: scheme.surfaceContainerHigh,
+              child: Icon(icon, size: 32, color: scheme.primary),
+            ),
+            const SizedBox(height: 14),
+            Text(
+              message,
+              textAlign: TextAlign.center,
+              style: theme.textTheme.bodyLarge?.copyWith(
+                color: scheme.onSurfaceVariant,
+              ),
+            ),
+            if (onRetry != null) ...[
+              const SizedBox(height: 14),
+              FilledButton.tonalIcon(
+                onPressed: onRetry,
+                icon: const Icon(Icons.refresh_rounded, size: 18),
+                label: Text(l.commonRetry),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Строка удалённого трека с меню «три точки» справа и индикатором
+/// текущего воспроизведения, как в коллекции.
 class _RemoteTrackTile extends ConsumerWidget {
   const _RemoteTrackTile({
     required this.track,
@@ -1092,6 +1622,27 @@ class _RemoteTrackTile extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final isCurrent = ref.watch(
+      playerSnapshotProviderValue.select(
+        (s) => s.current?.matchesRemote(track.ref) ?? false,
+      ),
+    );
+    final aiReady = ref.watch(aiBadgeReadyProvider).hasValue;
+    final isAi =
+        aiReady &&
+        AiFilter.instance.isAiRow(
+          track.title,
+          track.mainArtist,
+          track.artistIds,
+          allArtists: track.artists,
+        );
+    final leading = PlayingCoverBadge(
+      playing: isCurrent,
+      child: TrackCover(url: track.coverUrl, size: 52),
+    );
+
     return ListTile(
       onTap: () => playRemoteTracks(
         context,
@@ -1101,14 +1652,265 @@ class _RemoteTrackTile extends ConsumerWidget {
         kind: kind,
         title: title,
       ),
-      leading: TrackCover(url: track.coverUrl, size: 52),
-      title: Text(track.title, maxLines: 1, overflow: TextOverflow.ellipsis),
+      leading: leading,
+      title: Row(
+        children: [
+          Flexible(
+            child: Text(
+              track.title,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: theme.textTheme.titleMedium?.copyWith(
+                color: isCurrent ? scheme.primary : scheme.onSurface,
+                fontWeight: isCurrent ? FontWeight.w700 : FontWeight.w600,
+              ),
+            ),
+          ),
+          if (track.explicitFlag || isAi) ...[
+            const SizedBox(width: 6),
+            TrackBadges(explicit: track.explicitFlag, ai: isAi),
+          ],
+        ],
+      ),
       subtitle: Text(
         track.artists.join(', '),
         maxLines: 1,
         overflow: TextOverflow.ellipsis,
       ),
       trailing: RemoteTrackActions(track: track),
+    );
+  }
+}
+
+class _AlbumArtistsLinks extends StatelessWidget {
+  const _AlbumArtistsLinks({
+    required this.artists,
+    required this.artistIds,
+  });
+
+  final List<String> artists;
+  final List<String> artistIds;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final style = Theme.of(context).textTheme.bodyMedium;
+    return Wrap(
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        for (var i = 0; i < artists.length; i++) ...[
+          _artistItem(
+            context,
+            name: artists[i],
+            id: i < artistIds.length ? artistIds[i] : null,
+            scheme: scheme,
+            style: style,
+          ),
+          if (i < artists.length - 1) Text(', ', style: style),
+        ],
+      ],
+    );
+  }
+
+  Widget _artistItem(
+    BuildContext context, {
+    required String name,
+    required String? id,
+    required ColorScheme scheme,
+    required TextStyle? style,
+  }) {
+    if (!isYandexNumericId(id)) {
+      return Text(name, style: style);
+    }
+    return InkWell(
+      borderRadius: BorderRadius.circular(6),
+      onTap: () => context.push(Routes.artistFor(id!.trim())),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 2, horizontal: 2),
+        child: Text(
+          name,
+          style: style?.copyWith(
+            color: scheme.primary,
+            fontWeight: FontWeight.w600,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _ArtistDetailSkeleton extends StatelessWidget {
+  const _ArtistDetailSkeleton();
+
+  @override
+  Widget build(BuildContext context) {
+    return SkeletonPulseScope(
+      child: SingleChildScrollView(
+        physics: const NeverScrollableScrollPhysics(),
+        padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
+        child: Column(
+          children: [
+            const SkeletonCircle(size: 164, tint: true),
+            const SizedBox(height: 18),
+            const SkeletonLine(width: 180, height: 24, tint: true),
+            const SizedBox(height: 10),
+            const SkeletonLine(width: 120, height: 13),
+            const SizedBox(height: 20),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: const [
+                SkeletonBox(width: 132, height: 46, radius: 23, tint: true),
+                SizedBox(width: 10),
+                SkeletonBox(width: 120, height: 46, radius: 23),
+              ],
+            ),
+            const SizedBox(height: 24),
+            const Align(
+              alignment: Alignment.centerLeft,
+              child: SkeletonLine(width: 146, height: 18, tint: true),
+            ),
+            const SizedBox(height: 10),
+            const SkeletonTrackList(count: 5, padding: EdgeInsets.symmetric(vertical: 6)),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _AlbumDetailSkeleton extends StatelessWidget {
+  const _AlbumDetailSkeleton();
+
+  @override
+  Widget build(BuildContext context) {
+    final radius = Motion.of(context).prefs.corner.radius.clamp(16.0, 26.0);
+    return SkeletonPulseScope(
+      child: SingleChildScrollView(
+        physics: const NeverScrollableScrollPhysics(),
+        padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
+        child: Column(
+          children: [
+            SkeletonBox(width: 210, height: 210, radius: radius, tint: true),
+            const SizedBox(height: 18),
+            const SkeletonLine(width: 190, height: 22, tint: true),
+            const SizedBox(height: 8),
+            const SkeletonLine(width: 130, height: 14),
+            const SizedBox(height: 18),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: const [
+                SkeletonBox(width: 132, height: 44, radius: 22, tint: true),
+                SizedBox(width: 10),
+                SkeletonBox(width: 44, height: 44, radius: 22),
+                SizedBox(width: 10),
+                SkeletonBox(width: 44, height: 44, radius: 22),
+              ],
+            ),
+            const SizedBox(height: 20),
+            const SkeletonTrackList(
+              count: 6,
+              numbered: true,
+              padding: EdgeInsets.symmetric(vertical: 6),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _ChartPageSkeleton extends StatelessWidget {
+  const _ChartPageSkeleton();
+
+  @override
+  Widget build(BuildContext context) {
+    final radius = Motion.of(context).prefs.corner.radius.clamp(16.0, 24.0);
+    return SkeletonPulseScope(
+      child: SingleChildScrollView(
+        physics: const NeverScrollableScrollPhysics(),
+        padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Center(
+              child: SkeletonBox(
+                width: 184,
+                height: 184,
+                radius: radius,
+                tint: true,
+              ),
+            ),
+            const SizedBox(height: 18),
+            const SkeletonLine(width: 112, height: 24, tint: true),
+            const SizedBox(height: 8),
+            const SkeletonLine(width: 220, height: 13),
+            const SizedBox(height: 16),
+            Row(
+              children: const [
+                Expanded(
+                  child: SkeletonBox(height: 46, radius: 23, tint: true),
+                ),
+                SizedBox(width: 10),
+                Expanded(child: SkeletonBox(height: 46, radius: 23)),
+              ],
+            ),
+            const SizedBox(height: 18),
+            const SkeletonTrackList(
+              count: 7,
+              numbered: true,
+              padding: EdgeInsets.symmetric(vertical: 6),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _CatalogAlbumGridSkeleton extends StatelessWidget {
+  const _CatalogAlbumGridSkeleton();
+
+  @override
+  Widget build(BuildContext context) {
+    final radius = Motion.of(context).prefs.corner.radius.clamp(12.0, 22.0);
+    return SkeletonPulseScope(
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
+        child: Column(
+          children: [
+            for (var row = 0; row < 3; row++)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 14),
+                child: Row(
+                  children: [
+                    for (var col = 0; col < 2; col++) ...[
+                      if (col > 0) const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            AspectRatio(
+                              aspectRatio: 1,
+                              child: SkeletonBox(
+                                height: 150,
+                                radius: radius,
+                                tint: row == 0 && col == 0,
+                              ),
+                            ),
+                            const SizedBox(height: 8),
+                            const SkeletonLine(width: 118, height: 13),
+                            const SizedBox(height: 5),
+                            const SkeletonLine(width: 82, height: 11),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+          ],
+        ),
+      ),
     );
   }
 }

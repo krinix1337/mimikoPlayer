@@ -11,6 +11,7 @@ import android.os.Build
 import android.os.Environment
 import android.os.StatFs
 import android.provider.Settings
+import android.util.Log
 import android.view.WindowManager
 import androidx.core.content.FileProvider
 import com.ryanheise.audioservice.MimikoMediaButtons
@@ -37,10 +38,12 @@ class MimikoApplication : Application(), MimikoNativePlugin.HostBridge {
 
     override fun onCreate() {
         super.onCreate()
+        Log.i(LOG_TAG, "Application.onCreate")
         MimikoNativePlugin.hostBridge = this
     }
 
     override fun onEngineAttached() {
+        Log.i(LOG_TAG, "Application.onEngineAttached")
         MimikoMediaButtons.install()
     }
 
@@ -52,6 +55,7 @@ class MimikoApplication : Application(), MimikoNativePlugin.HostBridge {
         if (isReattach || intent == null) return
         if ((intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) return
         val shared = sharedTextOf(intent) ?: return
+        Log.i(LOG_TAG, "Application.onActivityIntent: shared=${shared.length}ch")
         pendingSharedLink = shared
         if (channel != null) {
             uiHandler.post {
@@ -351,6 +355,7 @@ class MimikoApplication : Application(), MimikoNativePlugin.HostBridge {
     }
 
     companion object {
+        private const val LOG_TAG = "MimikoLog"
         private val mediaExecutor = Executors.newSingleThreadExecutor()
         private val ALIASES = listOf(
             "MimikoLauncherDefault",

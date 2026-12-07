@@ -1651,7 +1651,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get spinCookiesNote =>
-      'Icon shapes on the settings home slowly rotate';
+      'Decorative scalloped icon shapes gently rotate across the app';
 
   @override
   String get statsTitle => 'Statistics';
@@ -1780,4 +1780,168 @@ class AppLocalizationsEn extends AppLocalizations {
   String trackListCopied(int count) {
     return 'Copied $count tracks';
   }
+
+  @override
+  String get albumsEmpty =>
+      'No liked albums yet.\nTap the heart on an album page.';
+
+  @override
+  String get albumLikeAdded => 'Album added to collection';
+
+  @override
+  String get albumLikeRemoved => 'Album removed from collection';
+
+  @override
+  String get filterAll => 'All';
+
+  @override
+  String get playlistsOwnTab => 'Your playlists';
+
+  @override
+  String get playlistsLikedTab => 'Your likes';
+
+  @override
+  String get playlistsLikedAlbumsSection => 'Liked albums';
+
+  @override
+  String get artistActionHide => 'Hide';
+
+  @override
+  String get artistActionShow => 'Show';
+
+  @override
+  String get collectionEmptyLikedPlaylists => 'No liked playlists yet.';
+
+  @override
+  String get collectionEmptyOwnPlaylists => 'No playlists created yet.';
+
+  @override
+  String get playlistEmpty => 'No tracks in this playlist yet.';
+
+  @override
+  String get reducedEffects => 'Lite graphics';
+
+  @override
+  String get reducedEffectsNote =>
+      'Disables live backdrop blur and animated blobs for smoother FPS on budget phones';
+
+  @override
+  String get miniPlayerProgress => 'Mini player progress';
+
+  @override
+  String get miniPlayerProgressNote =>
+      'Show a subtle playback progress fill inside the mini player pill';
+
+  @override
+  String get lyricsAlign => 'Lyrics alignment';
+
+  @override
+  String get lyricsAlignStart => 'Left';
+
+  @override
+  String get lyricsAlignCenter => 'Center';
+
+  @override
+  String get lyricsFillStyle => 'Active line style';
+
+  @override
+  String get lyricsFillSweep => 'Word sweep';
+
+  @override
+  String get lyricsFillGlow => 'Soft glow';
+
+  @override
+  String get lyricsFillHighlight => 'Line highlight';
+
+  @override
+  String get lyricsSpacing => 'Line spacing';
+
+  @override
+  String get lyricsSpacingCompact => 'Compact';
+
+  @override
+  String get lyricsSpacingNormal => 'Normal';
+
+  @override
+  String get lyricsSpacingRelaxed => 'Airy';
+
+  @override
+  String get lyricsBlurBg => 'Blurred cover backdrop';
+
+  @override
+  String get lyricsBlurBgNote =>
+      'Tinted cover art behind the lyrics; turning it off boosts contrast';
+
+  @override
+  String get lyricsPreviewLine1 => 'City lights fade into the night';
+
+  @override
+  String get lyricsPreviewLine2 => 'Our favorite song keeps playing loud';
+
+  @override
+  String get lyricsPreviewLine3 => 'Every beat carries us till dawn';
+
+  @override
+  String get lyricsSyncOffset => 'Timing offset';
+
+  @override
+  String get lyricsSyncReset => 'Reset';
+
+  @override
+  String get importQuickLinkTitle => 'Quick link import';
+
+  @override
+  String get importPaste => 'Paste';
+
+  @override
+  String get importRecentPlaylists => 'Imported & local playlists';
+
+  @override
+  String get importOtherSpotifyNote =>
+      'Matches via Yandex Music with SoundCloud fallback';
+
+  @override
+  String get logsEmpty => 'No log entries yet';
+
+  @override
+  String get logsFilterWarn => 'Warnings';
+
+  @override
+  String get logsFilterError => 'Errors';
+
+  @override
+  String get logsEmptyFiltered => 'No matching log entries';
+
+  @override
+  String get logsClearTooltip => 'Clear logs';
+
+  @override
+  String get logsCopyAll => 'Copy logs';
+
+  @override
+  String get logsCopied => 'Logs copied';
+
+  @override
+  String get detailsMainSection => 'Track info';
+
+  @override
+  String get detailsFileSection => 'Audio & file';
+
+  @override
+  String get detailsIdsSection => 'Identifiers';
+
+  @override
+  String detailsCopied(String label) {
+    return '$label copied';
+  }
+
+  @override
+  String get importOtherMethods => 'Other ways';
+
+  @override
+  String get importLinkEmpty => 'Paste a link to a public playlist';
+
+  @override
+  String get importSyncYandexHint =>
+      'Pull playlists and albums from your Yandex account';
 }

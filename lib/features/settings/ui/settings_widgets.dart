@@ -18,6 +18,8 @@ import '../../../l10n/app_localizations.dart';
 import '../../../theme/app_motion.dart';
 import '../../../theme/keyboard_theme.dart';
 import '../../../widgets/connected_button_group.dart';
+import '../../../widgets/expressive_cards.dart';
+import '../../../widgets/expressive_shapes.dart';
 import '../../../widgets/pressable.dart';
 import '../../../widgets/human_bytes.dart';
 import '../../../widgets/source_label.dart';
@@ -89,25 +91,92 @@ class SettingsSection extends StatelessWidget {
           // крайние скруглены сильно, средние — слегка.
           for (var i = 0; i < children.length; i++) ...[
             if (i > 0) const SizedBox(height: 2),
-            Container(
-              decoration: BoxDecoration(
-                color: theme.colorScheme.surfaceContainerHigh,
-                borderRadius: BorderRadius.vertical(
-                  top: Radius.circular(
-                    i == 0 ? Motion.of(context).prefs.corner.radius * 0.7 : 6,
-                  ),
-                  bottom: Radius.circular(
-                    i == children.length - 1
-                        ? Motion.of(context).prefs.corner.radius * 0.7
-                        : 6,
-                  ),
+            () {
+              final corner = Motion.of(context).prefs.corner.radius * 0.7;
+              final itemRadius = BorderRadius.vertical(
+                top: Radius.circular(i == 0 ? corner : 6),
+                bottom: Radius.circular(
+                  i == children.length - 1 ? corner : 6,
                 ),
+              );
+              return Container(
+                decoration: BoxDecoration(
+                  color: theme.colorScheme.surfaceContainerHigh,
+                  borderRadius: itemRadius,
+                ),
+                clipBehavior: Clip.antiAlias,
+                child: Material(
+                  type: MaterialType.transparency,
+                  child: children[i],
+                ),
+              );
+            }(),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+/// Тональная группа M3 Expressive для внутренних подразделов настроек:
+/// мягкий контрастный фон [expressiveCardColor], 4 px зазор и акцентированный
+/// заголовок секции.
+class SettingsInnerSection extends StatelessWidget {
+  const SettingsInnerSection({
+    super.key,
+    required this.title,
+    required this.children,
+    this.icon,
+  });
+
+  final String title;
+  final List<Widget> children;
+  final IconData? icon;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    if (kKeyboardTestTheme) {
+      return SettingsSection(title: title, children: children);
+    }
+    final outer = Motion.of(context).prefs.corner.radius.clamp(16.0, 24.0);
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 14, 16, 0),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (title.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(4, 4, 4, 10),
+              child: Row(
+                children: [
+                  if (icon != null) ...[
+                    Icon(icon, size: 17, color: scheme.primary),
+                    const SizedBox(width: 7),
+                  ],
+                  Expanded(
+                    child: Text(
+                      title,
+                      style: theme.textTheme.titleSmall?.copyWith(
+                        color: scheme.primary,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          for (var i = 0; i < children.length; i++) ...[
+            if (i > 0) const SizedBox(height: 4),
+            Material(
+              color: expressiveCardColor(scheme),
+              borderRadius: BorderRadius.vertical(
+                top: Radius.circular(i == 0 ? outer : 10),
+                bottom: Radius.circular(i == children.length - 1 ? outer : 10),
               ),
               clipBehavior: Clip.antiAlias,
-              child: Material(
-                type: MaterialType.transparency,
-                child: children[i],
-              ),
+              child: children[i],
             ),
           ],
         ],
@@ -186,6 +255,7 @@ class ChoiceRow<T> extends StatelessWidget {
     required this.onPick,
     this.note,
     this.columns,
+    this.icon,
   });
 
   final String label;
@@ -195,17 +265,34 @@ class ChoiceRow<T> extends StatelessWidget {
   final ValueChanged<T> onPick;
   final String? note;
   final int? columns;
+  final IconData? icon;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
     final count = columns ?? values.length.clamp(1, 4);
     return Padding(
       padding: kSettingsRowPadding,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(label, style: theme.textTheme.titleMedium),
+          Row(
+            children: [
+              if (icon != null) ...[
+                Icon(icon, size: 18, color: scheme.primary),
+                const SizedBox(width: 8),
+              ],
+              Expanded(
+                child: Text(
+                  label,
+                  style: theme.textTheme.titleMedium?.copyWith(
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+            ],
+          ),
           const SizedBox(height: 10),
           // Варианты — группа соединённых кнопок M3 Expressive; длинные
           // наборы делим на ряды по [columns].
@@ -225,7 +312,7 @@ class ChoiceRow<T> extends StatelessWidget {
             Text(
               note!,
               style: theme.textTheme.bodySmall?.copyWith(
-                color: theme.colorScheme.onSurfaceVariant,
+                color: scheme.onSurfaceVariant,
               ),
             ),
           ],
@@ -242,18 +329,44 @@ class SwitchRow extends StatelessWidget {
     required this.value,
     required this.onChanged,
     this.note,
+    this.icon,
   });
 
   final String label;
   final bool value;
   final ValueChanged<bool> onChanged;
   final String? note;
+  final IconData? icon;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
     return ListTile(
-      title: Text(label, style: theme.textTheme.titleMedium),
+      contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+      leading: icon == null
+          ? null
+          : ExpressiveShapeBadge(
+              size: 38,
+              lobes: 8,
+              depth: 0.07,
+              backgroundColor: value
+                  ? scheme.primaryContainer
+                  : scheme.surfaceContainerHighest,
+              child: Icon(
+                icon,
+                size: 19,
+                color: value
+                    ? scheme.onPrimaryContainer
+                    : scheme.onSurfaceVariant,
+              ),
+            ),
+      title: Text(
+        label,
+        style: theme.textTheme.titleMedium?.copyWith(
+          fontWeight: FontWeight.w600,
+        ),
+      ),
       subtitle: note == null
           ? null
           : Text(note!, style: theme.textTheme.bodySmall),
@@ -377,6 +490,7 @@ class DiscreteSliderRow<T> extends StatefulWidget {
     required this.labelOf,
     required this.onPick,
     this.note,
+    this.icon,
   });
 
   final String label;
@@ -385,6 +499,7 @@ class DiscreteSliderRow<T> extends StatefulWidget {
   final String Function(T) labelOf;
   final ValueChanged<T> onPick;
   final String? note;
+  final IconData? icon;
 
   @override
   State<DiscreteSliderRow<T>> createState() => _DiscreteSliderRowState<T>();
@@ -417,17 +532,49 @@ class _DiscreteSliderRowState<T> extends State<DiscreteSliderRow<T>> {
         children: [
           Row(
             children: [
+              if (widget.icon != null) ...[
+                Icon(widget.icon, size: 18, color: scheme.primary),
+                const SizedBox(width: 8),
+              ],
               Expanded(
-                child: Text(widget.label, style: theme.textTheme.titleMedium),
-              ),
-              AnimatedSwitcher(
-                duration: Motion.of(context).micro(180),
+                flex: 3,
                 child: Text(
-                  widget.labelOf(widget.values[index]),
-                  key: ValueKey(index),
-                  style: theme.textTheme.labelLarge?.copyWith(
-                    color: scheme.primary,
-                    fontWeight: FontWeight.w700,
+                  widget.label,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.titleMedium?.copyWith(
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Flexible(
+                flex: 2,
+                child: Align(
+                  alignment: Alignment.centerRight,
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: AnimatedSwitcher(
+                      duration: Motion.of(context).micro(180),
+                      child: Container(
+                        key: ValueKey(index),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 4,
+                        ),
+                        decoration: BoxDecoration(
+                          color: scheme.primaryContainer,
+                          borderRadius: BorderRadius.circular(100),
+                        ),
+                        child: Text(
+                          widget.labelOf(widget.values[index]),
+                          style: theme.textTheme.labelMedium?.copyWith(
+                            color: scheme.onPrimaryContainer,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ),
+                    ),
                   ),
                 ),
               ),
@@ -458,18 +605,27 @@ class _DiscreteSliderRowState<T> extends State<DiscreteSliderRow<T>> {
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 4),
             child: Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                Text(
-                  widget.labelOf(widget.values.first),
-                  style: theme.textTheme.labelSmall?.copyWith(
-                    color: scheme.onSurfaceVariant,
+                Expanded(
+                  child: Text(
+                    widget.labelOf(widget.values.first),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.labelSmall?.copyWith(
+                      color: scheme.onSurfaceVariant,
+                    ),
                   ),
                 ),
-                Text(
-                  widget.labelOf(widget.values.last),
-                  style: theme.textTheme.labelSmall?.copyWith(
-                    color: scheme.onSurfaceVariant,
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Text(
+                    widget.labelOf(widget.values.last),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    textAlign: TextAlign.end,
+                    style: theme.textTheme.labelSmall?.copyWith(
+                      color: scheme.onSurfaceVariant,
+                    ),
                   ),
                 ),
               ],
@@ -508,12 +664,26 @@ class AccentRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
     return Padding(
       padding: kSettingsRowPadding,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(label, style: theme.textTheme.titleMedium),
+          Row(
+            children: [
+              Icon(Icons.colorize_rounded, size: 18, color: scheme.primary),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  label,
+                  style: theme.textTheme.titleMedium?.copyWith(
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+            ],
+          ),
           const SizedBox(height: 12),
           LayoutBuilder(
             builder: (context, constraints) {
@@ -527,46 +697,64 @@ class AccentRow extends StatelessWidget {
                     SizedBox(
                       width: width,
                       child: Builder(
-                        builder: (_) => PressableScale(
-                          // Мягкая смена: MaterialApp сам переливает цвета темы.
-                          onTap: () {
-                            if (accent != current) onPick(accent);
-                          },
-                          child: Column(
-                            children: [
-                              AnimatedContainer(
-                                duration: Motion.of(context).micro(180),
-                                width: 36,
-                                height: 36,
-                                decoration: BoxDecoration(
-                                  color: accent.color,
-                                  shape: BoxShape.circle,
-                                  border: Border.all(
-                                    color: accent == current
-                                        ? theme.colorScheme.onSurface
-                                        : Colors.transparent,
-                                    width: 3,
+                        builder: (_) {
+                          final selected = accent == current;
+                          final checkColor =
+                              ThemeData.estimateBrightnessForColor(
+                                    accent.color,
+                                  ) ==
+                                  Brightness.dark
+                              ? Colors.white
+                              : Colors.black87;
+                          return PressableScale(
+                            // Мягкая смена: MaterialApp сам переливает цвета темы.
+                            onTap: () {
+                              if (!selected) onPick(accent);
+                            },
+                            child: Column(
+                              children: [
+                                AnimatedScale(
+                                  duration: Motion.of(context).micro(180),
+                                  scale: selected ? 1.08 : 1.0,
+                                  child: ClipPath(
+                                    clipper: CookieClipper(
+                                      lobes: selected ? 9 : 16,
+                                      depth: selected ? 0.08 : 0.0,
+                                    ),
+                                    child: Container(
+                                      width: 40,
+                                      height: 40,
+                                      color: accent.color,
+                                      alignment: Alignment.center,
+                                      child: selected
+                                          ? Icon(
+                                              Icons.check_rounded,
+                                              size: 20,
+                                              color: checkColor,
+                                            )
+                                          : null,
+                                    ),
                                   ),
                                 ),
-                                child: accent == current
-                                    ? const Icon(
-                                        Icons.check_rounded,
-                                        size: 18,
-                                        color: Colors.black87,
-                                      )
-                                    : null,
-                              ),
-                              const SizedBox(height: 4),
-                              Text(
-                                labelOf(accent),
-                                textAlign: TextAlign.center,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: theme.textTheme.labelSmall,
-                              ),
-                            ],
-                          ),
-                        ),
+                                const SizedBox(height: 5),
+                                Text(
+                                  labelOf(accent),
+                                  textAlign: TextAlign.center,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: theme.textTheme.labelSmall?.copyWith(
+                                    color: selected
+                                        ? scheme.primary
+                                        : scheme.onSurfaceVariant,
+                                    fontWeight: selected
+                                        ? FontWeight.w700
+                                        : null,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          );
+                        },
                       ),
                     ),
                 ],
@@ -700,14 +888,28 @@ class PriorityTile extends ConsumerWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Padding(
-            padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
-            child: Text(
-              l.settingsPriority,
-              style: Theme.of(context).textTheme.titleMedium,
+            padding: const EdgeInsets.fromLTRB(16, 14, 16, 4),
+            child: Row(
+              children: [
+                Icon(
+                  Icons.swap_vert_circle_outlined,
+                  size: 18,
+                  color: Theme.of(context).colorScheme.primary,
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    l.settingsPriority,
+                    style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+              ],
             ),
           ),
           Padding(
-            padding: const EdgeInsets.fromLTRB(16, 0, 16, 6),
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
             child: Text(
               l.settingsPriorityNote,
               style: Theme.of(context).textTheme.bodySmall,
@@ -782,18 +984,61 @@ class _ReorderListState extends State<_ReorderList> {
     },
     // Перетаскивание только за значок слева: когда слушатель стоял на всей
     // строке, палец при прокрутке страницы легко цеплял источник и двигал его.
-    itemBuilder: (context, index) => ListTile(
-      key: ValueKey(_items[index]),
-      leading: ReorderableDragStartListener(
-        index: index,
-        child: const Padding(
-          padding: EdgeInsets.all(8),
-          child: Icon(Icons.drag_handle_rounded),
+    itemBuilder: (context, index) {
+      final scheme = Theme.of(context).colorScheme;
+      final theme = Theme.of(context);
+      return Container(
+        key: ValueKey(_items[index]),
+        margin: const EdgeInsets.fromLTRB(12, 0, 12, 6),
+        decoration: BoxDecoration(
+          color: scheme.surfaceContainerHigh,
+          borderRadius: BorderRadius.circular(14),
         ),
-      ),
-      title: Text(widget.labelFor(_items[index])),
-      subtitle: Text(widget.roleFor(_items[index])),
-    ),
+        child: ListTile(
+          contentPadding: const EdgeInsets.symmetric(horizontal: 10),
+          leading: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              ReorderableDragStartListener(
+                index: index,
+                child: Padding(
+                  padding: const EdgeInsets.all(6),
+                  child: Icon(
+                    Icons.drag_indicator_rounded,
+                    color: scheme.onSurfaceVariant,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 4),
+              ExpressiveShapeBadge(
+                size: 28,
+                lobes: 9,
+                depth: 0.06,
+                backgroundColor: index == 0
+                    ? scheme.primaryContainer
+                    : scheme.surfaceContainerHighest,
+                child: Text(
+                  '${index + 1}',
+                  style: theme.textTheme.labelMedium?.copyWith(
+                    color: index == 0
+                        ? scheme.onPrimaryContainer
+                        : scheme.onSurfaceVariant,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          title: Text(
+            widget.labelFor(_items[index]),
+            style: theme.textTheme.titleSmall?.copyWith(
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+          subtitle: Text(widget.roleFor(_items[index])),
+        ),
+      );
+    },
   );
 }
 
@@ -807,22 +1052,68 @@ class BlockedArtistsTile extends ConsumerWidget {
     final l = AppLocalizations.of(context);
     return ListenableBuilder(
       listenable: ArtistBlocklist.instance,
-      builder: (context, _) => ListTile(
-        leading: const Icon(Icons.block_rounded),
-        title: Text(l.settingsBlockedArtists),
-        subtitle: Text(
-          l.settingsBlockedArtistsCount(ArtistBlocklist.instance.length),
-        ),
-        trailing: const Icon(Icons.chevron_right_rounded),
-        onTap: () => showModalBottomSheet<void>(
-          useRootNavigator: true,
-          context: context,
-          showDragHandle: true,
-          isScrollControlled: true,
-          useSafeArea: true,
-          builder: (_) => const _BlockedArtistsSheet(),
-        ),
-      ),
+      builder: (context, _) {
+        final count = ArtistBlocklist.instance.length;
+        final scheme = Theme.of(context).colorScheme;
+        return ListTile(
+          contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+          leading: ExpressiveShapeBadge(
+            size: 38,
+            lobes: 8,
+            depth: 0.07,
+            backgroundColor: count > 0
+                ? scheme.errorContainer
+                : scheme.surfaceContainerHighest,
+            child: Icon(
+              Icons.block_rounded,
+              size: 19,
+              color: count > 0
+                  ? scheme.onErrorContainer
+                  : scheme.onSurfaceVariant,
+            ),
+          ),
+          title: Text(
+            l.settingsBlockedArtists,
+            style: Theme.of(context).textTheme.titleMedium?.copyWith(
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+          subtitle: Text(l.settingsBlockedArtistsCount(count)),
+          trailing: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (count > 0)
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 2,
+                  ),
+                  margin: const EdgeInsets.only(right: 6),
+                  decoration: BoxDecoration(
+                    color: scheme.surfaceContainerHighest,
+                    borderRadius: BorderRadius.circular(100),
+                  ),
+                  child: Text(
+                    '$count',
+                    style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
+              const Icon(Icons.chevron_right_rounded),
+            ],
+          ),
+          onTap: () => showModalBottomSheet<void>(
+            useRootNavigator: true,
+            context: context,
+            showDragHandle: true,
+            isScrollControlled: true,
+            useSafeArea: true,
+            backgroundColor: Theme.of(context).colorScheme.surfaceContainerHigh,
+            builder: (_) => const _BlockedArtistsSheet(),
+          ),
+        );
+      },
     );
   }
 }
@@ -834,54 +1125,141 @@ class _BlockedArtistsSheet extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final l = AppLocalizations.of(context);
     final db = ref.read(appServicesProvider).db;
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final outer = Motion.of(context).prefs.corner.radius.clamp(14.0, 22.0);
     return ListenableBuilder(
       listenable: ArtistBlocklist.instance,
       builder: (context, _) {
         final names = ArtistBlocklist.instance.names;
         return ConstrainedBox(
           constraints: BoxConstraints(
-            maxHeight: MediaQuery.sizeOf(context).height * 0.7,
+            maxHeight: MediaQuery.sizeOf(context).height * 0.72,
           ),
           child: SafeArea(
             top: false,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
-                  child: Text(
-                    l.settingsBlockedArtists,
-                    style: Theme.of(context).textTheme.titleLarge,
-                  ),
-                ),
-                if (names.isEmpty)
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
                   Padding(
-                    padding: const EdgeInsets.fromLTRB(20, 8, 20, 24),
-                    child: Text(
-                      l.settingsBlockedArtistsEmpty,
-                      style: Theme.of(context).textTheme.bodyMedium,
+                    padding: const EdgeInsets.fromLTRB(4, 0, 4, 12),
+                    child: Row(
+                      children: [
+                        ExpressiveShapeBadge(
+                          size: 40,
+                          lobes: 8,
+                          depth: 0.08,
+                          spin: false,
+                          backgroundColor: scheme.errorContainer,
+                          child: Icon(
+                            Icons.block_rounded,
+                            size: 20,
+                            color: scheme.onErrorContainer,
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Text(
+                            l.settingsBlockedArtists,
+                            style: theme.textTheme.titleLarge?.copyWith(
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        ),
+                      ],
                     ),
-                  )
-                else
-                  Flexible(
-                    child: ListView.builder(
-                      shrinkWrap: true,
-                      itemCount: names.length,
-                      itemBuilder: (context, index) => ListTile(
-                        title: Text(names[index]),
-                        trailing: IconButton(
-                          tooltip: l.artistUnblock,
-                          icon: const Icon(Icons.close_rounded),
-                          onPressed: () => ArtistBlocklist.instance.unblock(
-                            db,
-                            names[index],
+                  ),
+                  if (names.isEmpty)
+                    Container(
+                      padding: const EdgeInsets.fromLTRB(20, 22, 20, 22),
+                      decoration: BoxDecoration(
+                        color: expressiveSheetCardColor(scheme),
+                        borderRadius: BorderRadius.circular(outer),
+                      ),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          ExpressiveShapeBadge(
+                            size: 60,
+                            lobes: 9,
+                            depth: 0.08,
+                            spin: false,
+                            backgroundColor: scheme.surfaceContainerHigh,
+                            child: Icon(
+                              Icons.person_off_rounded,
+                              size: 26,
+                              color: scheme.primary,
+                            ),
+                          ),
+                          const SizedBox(height: 12),
+                          Text(
+                            l.settingsBlockedArtistsEmpty,
+                            textAlign: TextAlign.center,
+                            style: theme.textTheme.bodyMedium?.copyWith(
+                              color: scheme.onSurfaceVariant,
+                              height: 1.35,
+                            ),
+                          ),
+                        ],
+                      ),
+                    )
+                  else
+                    Flexible(
+                      child: ListView.separated(
+                        shrinkWrap: true,
+                        itemCount: names.length,
+                        separatorBuilder: (_, _) => const SizedBox(height: 6),
+                        itemBuilder: (context, index) => Container(
+                          padding: const EdgeInsets.fromLTRB(14, 8, 8, 8),
+                          decoration: BoxDecoration(
+                            color: expressiveSheetCardColor(scheme),
+                            borderRadius: BorderRadius.circular(outer),
+                          ),
+                          child: Row(
+                            children: [
+                              ExpressiveShapeBadge(
+                                size: 36,
+                                lobes: 8,
+                                depth: 0.07,
+                                spin: false,
+                                backgroundColor: scheme.surfaceContainerHigh,
+                                child: Icon(
+                                  Icons.person_outline_rounded,
+                                  size: 18,
+                                  color: scheme.onSurfaceVariant,
+                                ),
+                              ),
+                              const SizedBox(width: 12),
+                              Expanded(
+                                child: Text(
+                                  names[index],
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: theme.textTheme.titleMedium?.copyWith(
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ),
+                              IconButton.filledTonal(
+                                tooltip: l.artistUnblock,
+                                style: IconButton.styleFrom(
+                                  backgroundColor: scheme.surfaceContainerHigh,
+                                  foregroundColor: scheme.onSurface,
+                                ),
+                                icon: const Icon(Icons.close_rounded, size: 18),
+                                onPressed: () => ArtistBlocklist.instance
+                                    .unblock(db, names[index]),
+                              ),
+                            ],
                           ),
                         ),
                       ),
                     ),
-                  ),
-              ],
+                ],
+              ),
             ),
           ),
         );
@@ -909,9 +1287,23 @@ class DownloadsTile extends ConsumerWidget {
     return Column(
       children: [
         ListTile(
-          leading: const Icon(Icons.download_done_rounded),
+          contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+          leading: ExpressiveShapeBadge(
+            size: 38,
+            lobes: 9,
+            depth: 0.08,
+            backgroundColor: Theme.of(context).colorScheme.primaryContainer,
+            child: Icon(
+              Icons.download_done_rounded,
+              size: 19,
+              color: Theme.of(context).colorScheme.onPrimaryContainer,
+            ),
+          ),
           title: Text(
             l.downloadsSummary(summary.count, humanBytes(l, summary.bytes)),
+            style: Theme.of(context).textTheme.titleMedium?.copyWith(
+              fontWeight: FontWeight.w600,
+            ),
           ),
           subtitle: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -921,7 +1313,7 @@ class DownloadsTile extends ConsumerWidget {
             ],
           ),
           trailing: canPause || canResume
-              ? IconButton(
+              ? IconButton.filledTonal(
                   tooltip: canResume && !canPause
                       ? l.downloadsResume
                       : l.downloadsPause,
@@ -973,32 +1365,44 @@ class DeleteDownloadsTile extends ConsumerWidget {
     final count = summary?.count ?? 0;
     final hasAnything = count > 0 || stats.pending > 0;
 
+    final scheme = Theme.of(context).colorScheme;
     return ListTile(
-      leading: const Icon(Icons.delete_sweep_rounded),
-      title: Text(l.downloadsDeleteAll),
+      contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+      leading: ExpressiveShapeBadge(
+        size: 38,
+        lobes: 8,
+        depth: 0.07,
+        backgroundColor: hasAnything
+            ? scheme.errorContainer
+            : scheme.surfaceContainerHighest,
+        child: Icon(
+          Icons.delete_sweep_rounded,
+          size: 19,
+          color: hasAnything
+              ? scheme.onErrorContainer
+              : scheme.onSurfaceVariant,
+        ),
+      ),
+      title: Text(
+        l.downloadsDeleteAll,
+        style: Theme.of(context).textTheme.titleMedium?.copyWith(
+          fontWeight: FontWeight.w600,
+        ),
+      ),
       enabled: hasAnything,
-      textColor: Theme.of(context).colorScheme.error,
+      textColor: scheme.error,
       onTap: !hasAnything
           ? null
           : () async {
-              final confirmed = await showDialog<bool>(
-                context: context,
-                builder: (context) => AlertDialog(
-                  title: Text(l.downloadsDeleteAll),
-                  content: Text(l.downloadsDeleteAllQuestion),
-                  actions: [
-                    TextButton(
-                      onPressed: () => Navigator.of(context).pop(false),
-                      child: Text(l.commonCancel),
-                    ),
-                    FilledButton(
-                      onPressed: () => Navigator.of(context).pop(true),
-                      child: Text(l.downloadsDeleteAll),
-                    ),
-                  ],
-                ),
+              final confirmed = await showExpressiveConfirmDialog(
+                context,
+                icon: Icons.delete_sweep_rounded,
+                title: l.downloadsDeleteAll,
+                message: l.downloadsDeleteAllQuestion,
+                cancelLabel: l.commonCancel,
+                confirmLabel: l.downloadsDeleteAll,
               );
-              if (confirmed != true || !context.mounted) return;
+              if (!confirmed || !context.mounted) return;
               await ref.read(downloadControllerProvider.notifier).removeAll();
               if (context.mounted) {
                 ScaffoldMessenger.of(
@@ -1068,10 +1472,33 @@ class _CacheTileState extends ConsumerState<CacheTile> {
   @override
   Widget build(BuildContext context) {
     final l = AppLocalizations.of(context);
+    final scheme = Theme.of(context).colorScheme;
     return ListTile(
-      title: Text(l.settingsCache),
+      contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+      leading: ExpressiveShapeBadge(
+        size: 38,
+        lobes: 9,
+        depth: 0.08,
+        backgroundColor: scheme.primaryContainer,
+        child: Icon(
+          Icons.cached_rounded,
+          size: 19,
+          color: scheme.onPrimaryContainer,
+        ),
+      ),
+      title: Text(
+        l.settingsCache,
+        style: Theme.of(context).textTheme.titleMedium?.copyWith(
+          fontWeight: FontWeight.w600,
+        ),
+      ),
       subtitle: Text(_bytes == null ? '—' : humanBytes(l, _bytes!)),
-      trailing: TextButton(
+      trailing: FilledButton.tonal(
+        style: FilledButton.styleFrom(
+          minimumSize: const Size(0, 36),
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        ),
         onPressed: () async {
           await DefaultCacheManager().emptyCache();
           if (!mounted) return;
@@ -1094,12 +1521,25 @@ class DatabaseTile extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final l = AppLocalizations.of(context);
     final info = ref.watch(databaseInfoProvider);
+    final scheme = Theme.of(context).colorScheme;
 
     return info.when(
       loading: () => ListTile(title: Text(l.commonLoading)),
       error: (error, _) => ListTile(title: Text(l.dbError('$error'))),
       data: (data) => ExpansionTile(
-        title: Text(l.settingsSchema(data.schemaVersion)),
+        leading: ExpressiveShapeBadge(
+          size: 38,
+          lobes: 8,
+          depth: 0.07,
+          backgroundColor: scheme.surfaceContainerHighest,
+          child: Icon(Icons.storage_rounded, size: 19, color: scheme.primary),
+        ),
+        title: Text(
+          l.settingsSchema(data.schemaVersion),
+          style: Theme.of(context).textTheme.titleMedium?.copyWith(
+            fontWeight: FontWeight.w600,
+          ),
+        ),
         subtitle: Text(
           l.settingsRows(
             data.rows.values.fold<int>(0, (sum, value) => sum + value),

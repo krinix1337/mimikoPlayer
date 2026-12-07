@@ -78,25 +78,54 @@ class LrcLib {
 
   static const Duration _fallbackLine = Duration(seconds: 6);
 
+  static String _cleanSearchText(String value) => value
+      .replaceAll(
+        RegExp(
+          r'\s*[\(\[](?:feat\.?|ft\.?|explicit|remaster(?:ed)?|live)[^\)\]]*[\)\]]',
+          caseSensitive: false,
+        ),
+        ' ',
+      )
+      .replaceAll(
+        RegExp(r'\s+(?:feat\.?|ft\.?)\s+.*$', caseSensitive: false),
+        '',
+      )
+      .replaceAll(RegExp(r'\s+'), ' ')
+      .trim();
+
   Future<Lyrics> fetch({
     required String title,
     required String artist,
     required String? album,
     required Duration duration,
   }) async {
+    final cleanTitle = _cleanSearchText(title);
+    final cleanArtist = _cleanSearchText(artist);
+    final queryTitle = cleanTitle.isEmpty ? title : cleanTitle;
+    final queryArtist = cleanArtist.isEmpty ? artist : cleanArtist;
     Lyrics direct = const Lyrics(lines: [], synced: false);
     try {
       final response = await _dio.get<dynamic>(
         '/get',
         queryParameters: {
-          'track_name': title,
-          'artist_name': artist,
+          'track_name': queryTitle,
+          'artist_name': queryArtist,
           if (album != null && album.isNotEmpty) 'album_name': album,
           'duration': duration.inSeconds,
         },
       );
-      direct = parse(response.data);
-      if (direct.synced) return direct;
+      final data = response.data;
+      if (data is Map && data['instrumental'] != true) {
+        final rawDur = data['duration'];
+        final seconds = rawDur is num ? rawDur.round() : int.tryParse('$rawDur');
+        final matchesDuration = duration.inSeconds <= 0 ||
+            seconds == null ||
+            (seconds - duration.inSeconds).abs() <= 5;
+        if (matchesDuration) {
+          direct = parse(data);
+          if (direct.synced) return direct;
+        }
+      }
     } on DioException {
       // 404 у `/get` — обычное дело при расхождении длительности; пробуем
       // поиск ниже.
@@ -107,8 +136,8 @@ class LrcLib {
     // `/get` строг к длительности: расхождение в 1 секунду даёт 404, хотя та
     // же запись в `/search` находится. Таймкоды важнее обычного текста.
     final found = await _search(
-      title: title,
-      artist: artist,
+      title: queryTitle,
+      artist: queryArtist,
       duration: duration,
     );
     if (found.synced) return found;
@@ -242,9 +271,29 @@ class LrcLib {
     r'\[(\d{1,2}):(\d{2})(?:[.:](\d{1,3}))?\]',
   );
 
+  static final RegExp _offsetTag = RegExp(
+    r'^\[offset:\s*([+-]?\d+)\s*\]$',
+    caseSensitive: false,
+  );
+
   static List<({Duration start, String text})> _stampedLines(String source) {
+    var offsetMs = 0;
+    final rawLines = const LineSplitter().convert(source);
+    for (final line in rawLines) {
+      final match = _offsetTag.firstMatch(line.trim());
+      if (match != null) {
+        offsetMs = (int.tryParse(match.group(1)!) ?? 0).clamp(-15000, 15000);
+        break;
+      }
+    }
+    Duration shift(Duration value) {
+      if (offsetMs == 0) return value;
+      final shifted = value.inMilliseconds - offsetMs;
+      return Duration(milliseconds: shifted < 0 ? 0 : shifted);
+    }
+
     final result = <({Duration start, String text})>[];
-    for (final raw in const LineSplitter().convert(source)) {
+    for (final raw in rawLines) {
       final line = raw.trim();
       if (line.isEmpty) continue;
       final stamps = _stamp.allMatches(line).toList();
@@ -260,16 +309,16 @@ class LrcLib {
         // Одна строка с несколькими префиксными метками: [00:10.00][00:40.00]текст.
         final text = line.substring(stamps.last.end).trim();
         for (final stamp in stamps) {
-          result.add((start: _durationOf(stamp), text: text));
+          result.add((start: shift(_durationOf(stamp)), text: text));
         }
       } else {
         // Встроенные или закрывающие метки: [00:10.00]текст[00:12.50].
         final cleaned = line.replaceAll(_stamp, ' ').replaceAll(RegExp(r'\s+'), ' ').trim();
         if (cleaned.isNotEmpty) {
-          result.add((start: _durationOf(stamps.first), text: cleaned));
+          result.add((start: shift(_durationOf(stamps.first)), text: cleaned));
         }
         if (line.substring(stamps.last.end).trim().isEmpty) {
-          result.add((start: _durationOf(stamps.last), text: ''));
+          result.add((start: shift(_durationOf(stamps.last)), text: ''));
         }
       }
     }

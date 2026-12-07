@@ -38,4 +38,27 @@ void main() {
       },
     );
   });
+
+  test('normalizeStationIconUrl отбрасывает SVG и подставляет схему и размер', () {
+    expect(normalizeStationIconUrl(null), isNull);
+    expect(normalizeStationIconUrl(''), isNull);
+    expect(
+      normalizeStationIconUrl(
+        'https://avatars.yandex.net/get-music-misc/123/icon.svg',
+      ),
+      isNull,
+    );
+    expect(
+      normalizeStationIconUrl('//avatars.yandex.net/get-music-misc/123/%%'),
+      'https://avatars.yandex.net/get-music-misc/123/200x200',
+    );
+    expect(
+      normalizeStationIconUrl('avatars.yandex.net/get-music-misc/123/%%'),
+      'https://avatars.yandex.net/get-music-misc/123/200x200',
+    );
+    expect(
+      normalizeStationIconUrl('https://example.com/icon.png'),
+      'https://example.com/icon.png',
+    );
+  });
 }
