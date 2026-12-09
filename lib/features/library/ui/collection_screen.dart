@@ -8,6 +8,7 @@ import 'package:go_router/go_router.dart';
 import '../../../app_providers.dart';
 import '../../../core/db/daos/library_dao.dart';
 import '../../../core/prefs/prefs.dart';
+import '../../player/player_snapshot.dart';
 import '../../../l10n/app_localizations.dart';
 import '../../catalog/track_share.dart';
 import '../../../router/player_launch.dart';
@@ -250,12 +251,13 @@ class _CollectionScreenState extends ConsumerState<CollectionScreen> {
     CollectionKind kind, {
     required String title,
   }) async {
-    await ref
-        .read(playbackControllerProvider)
-        .playQueue(
-          [for (final row in rows) row.localTrackId],
-          sourceHint: {'kind': kind.name, 'title': title},
-        );
+    final controller = ref.read(playbackControllerProvider);
+    final shuffled = controller.snapshot.shuffle == PlaybackShuffle.shuffled;
+    await controller.playQueue(
+      [for (final row in rows) row.localTrackId],
+      startIndex: shuffled ? shuffleStartIndex(rows.length) : 0,
+      sourceHint: {'kind': kind.name, 'title': title},
+    );
   }
 }
 
@@ -588,7 +590,7 @@ class _RecentCarousel extends StatelessWidget {
             width: 112,
             child: PressableScale(
               minScale: 0.94,
-              onTap: () => _play(context, row, shown),
+              onTap: () => _play(context, index, rows),
               child: Container(
                 padding: const EdgeInsets.all(6),
                 decoration: BoxDecoration(
@@ -632,18 +634,21 @@ class _RecentCarousel extends StatelessWidget {
 
   void _play(
     BuildContext context,
-    CollectionRow row,
+    int startIndex,
     List<CollectionRow> rows,
   ) {
     final router = GoRouter.maybeOf(context);
     final ref = ProviderScope.containerOf(context);
+    // В ленте показаны первые 12 карточек, но в очередь отправляем всё
+    // «Любимое»: иначе при включённом перемешивании крутятся только последние
+    // 12 добавленных треков и после них воспроизведение обрывается.
     ref
         .read(playbackControllerProvider)
         .playQueue(
           [for (final item in rows) item.localTrackId],
-          startIndex: rows.indexOf(row),
+          startIndex: startIndex,
           sourceHint: {
-            'kind': 'library',
+            'kind': CollectionKind.liked.name,
             'title': AppLocalizations.of(context).collectionLiked,
           },
         );

@@ -2852,7 +2852,15 @@ class _UpdatesPageState extends ConsumerState<_UpdatesPage> {
   @override
   void dispose() {
     _cancelToken?.cancel();
+    _updater.dispose();
     super.dispose();
+  }
+
+  Future<void> _openExternalHttps(String? raw) async {
+    if (raw == null) return;
+    final uri = Uri.tryParse(raw);
+    if (uri == null || uri.scheme != 'https' || uri.host.isEmpty) return;
+    await launchUrl(uri, mode: LaunchMode.externalApplication);
   }
 
   void _show(String text) {
@@ -2896,10 +2904,15 @@ class _UpdatesPageState extends ConsumerState<_UpdatesPage> {
       final release = latest != null && latest.isNewerThan(version)
           ? latest
           : null;
+      final cached = release != null
+          ? await GithubUpdater.findDownloaded(release)
+          : null;
+      if (!mounted) return;
       setState(() {
         _latest = latest;
         _release = release;
         _upToDate = release == null;
+        _downloadedPath = cached?.path;
       });
     } on UpdateException catch (error) {
       if (!mounted) return;
@@ -2938,10 +2951,13 @@ class _UpdatesPageState extends ConsumerState<_UpdatesPage> {
       ),
     );
     if (ok != true || !mounted) return;
-    await _downloadAndInstall(latest);
+    await _downloadAndInstall(target: latest, reuseCached: false);
   }
 
-  Future<void> _downloadAndInstall([UpdateRelease? target]) async {
+  Future<void> _downloadAndInstall({
+    UpdateRelease? target,
+    bool reuseCached = true,
+  }) async {
     final release = target ?? _release;
     if (release == null) return;
     final l = AppLocalizations.of(context);
@@ -2957,6 +2973,7 @@ class _UpdatesPageState extends ConsumerState<_UpdatesPage> {
       final file = await _updater.download(
         release: release,
         cancelToken: cancel,
+        reuseCached: reuseCached,
         onProgress: (received, total) {
           if (!mounted) return;
           setState(() {
@@ -3317,10 +3334,7 @@ class _UpdatesPageState extends ConsumerState<_UpdatesPage> {
                       fontWeight: FontWeight.w600,
                     ),
                   ),
-                  onTap: () => launchUrl(
-                    Uri.parse(release.webUrl!),
-                    mode: LaunchMode.externalApplication,
-                  ),
+                  onTap: () => _openExternalHttps(release.webUrl),
                 ),
               if (_downloadedPath != null && !_downloading)
                 ListTile(
@@ -3477,10 +3491,7 @@ class _UpdatesPageState extends ConsumerState<_UpdatesPage> {
                       fontWeight: FontWeight.w600,
                     ),
                   ),
-                  onTap: () => launchUrl(
-                    Uri.parse(latest.webUrl!),
-                    mode: LaunchMode.externalApplication,
-                  ),
+                  onTap: () => _openExternalHttps(latest.webUrl),
                 ),
             ] else if (!_checking && failure == null && !_upToDate)
               ListTile(

@@ -23,15 +23,17 @@ class SoundCloudApi {
               headers: const {
                 // Мобильный UA SoundCloud редиректит на m.soundcloud.com, где
                 // нет JS-ассетов с client_id. Нужен десктопный.
-                'User-Agent':
-                    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) '
-                    'AppleWebKit/537.36 (KHTML, like Gecko) '
-                    'Chrome/126.0.0.0 Safari/537.36',
+                'User-Agent': userAgent,
                 'Accept-Language': 'en-US,en;q=0.9',
               },
               validateStatus: (status) => status != null && status < 600,
             ),
           );
+
+  static const userAgent =
+      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) '
+      'AppleWebKit/537.36 (KHTML, like Gecko) '
+      'Chrome/126.0.0.0 Safari/537.36';
 
   static const _apiBase = 'https://api-v2.soundcloud.com';
   static const _webHome = 'https://soundcloud.com/';

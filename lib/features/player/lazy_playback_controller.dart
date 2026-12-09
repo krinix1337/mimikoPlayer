@@ -8,18 +8,19 @@ import 'player_snapshot.dart';
 /// реальный [PlaybackController] и воспроизводит накопившиеся команды.
 final class LazyPlaybackController implements PlaybackController {
   PlaybackController? _target;
+  bool _disposed = false;
   PlayerSnapshot _last = const PlayerSnapshot();
   StreamSubscription<PlayerSnapshot>? _sub;
   final StreamController<PlayerSnapshot> _snapshots =
       StreamController<PlayerSnapshot>.broadcast();
-  final List<Future<void> Function(PlaybackController controller)> _pending =
-      [];
+  final List<(Completer<void>, Future<void> Function(PlaybackController))>
+  _pending = [];
 
   bool get isAttached => _target != null;
 
   /// Подключает реальный контроллер после завершения `AudioService.init`.
   void attach(PlaybackController target) {
-    if (_target != null) return;
+    if (_disposed || _target != null) return;
     _target = target;
     _last = target.snapshot;
     if (!_snapshots.isClosed) {
@@ -32,9 +33,10 @@ final class LazyPlaybackController implements PlaybackController {
       }
     });
     if (_pending.isNotEmpty) {
-      final queue = List<Future<void> Function(PlaybackController)>.of(
-        _pending,
-      );
+      final queue =
+          List<(Completer<void>, Future<void> Function(PlaybackController))>.of(
+            _pending,
+          );
       _pending.clear();
       unawaited(_drain(target, queue));
     }
@@ -42,13 +44,19 @@ final class LazyPlaybackController implements PlaybackController {
 
   Future<void> _drain(
     PlaybackController target,
-    List<Future<void> Function(PlaybackController)> actions,
+    List<(Completer<void>, Future<void> Function(PlaybackController))> actions,
   ) async {
-    for (final action in actions) {
+    for (final (completer, action) in actions) {
+      if (_disposed) {
+        if (!completer.isCompleted) completer.complete();
+        continue;
+      }
       try {
         await action(target);
-      } on Object {
+        if (!completer.isCompleted) completer.complete();
+      } on Object catch (error, stack) {
         // Ошибки отложенной команды не должны ронять цепочку остальных.
+        if (!completer.isCompleted) completer.completeError(error, stack);
       }
     }
   }
@@ -56,17 +64,11 @@ final class LazyPlaybackController implements PlaybackController {
   Future<void> _run(
     Future<void> Function(PlaybackController controller) action,
   ) {
+    if (_disposed) return Future<void>.value();
     final target = _target;
     if (target != null) return action(target);
     final completer = Completer<void>();
-    _pending.add((controller) async {
-      try {
-        await action(controller);
-        if (!completer.isCompleted) completer.complete();
-      } on Object catch (error, stack) {
-        if (!completer.isCompleted) completer.completeError(error, stack);
-      }
-    });
+    _pending.add((completer, action));
     return completer.future;
   }
 
@@ -139,6 +141,11 @@ final class LazyPlaybackController implements PlaybackController {
   Future<void> loadMoreRadio() => _run((c) => c.loadMoreRadio());
 
   Future<void> dispose() async {
+    _disposed = true;
+    for (final (completer, _) in _pending) {
+      if (!completer.isCompleted) completer.complete();
+    }
+    _pending.clear();
     await _sub?.cancel();
     await _snapshots.close();
   }

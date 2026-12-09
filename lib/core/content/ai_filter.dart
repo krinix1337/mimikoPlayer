@@ -42,6 +42,17 @@ class AiFilter {
 
   static final AiFilter instance = AiFilter._();
 
+  static final Dio _dio = Dio(
+    BaseOptions(
+      connectTimeout: const Duration(seconds: 10),
+      receiveTimeout: const Duration(seconds: 30),
+      responseType: ResponseType.plain,
+      headers: const {
+        'User-Agent': 'mimikoPlayer/1.5.1 (+github.com/krinix1337)',
+      },
+    ),
+  );
+
   static const _sources = [
     'https://raw.githubusercontent.com/alexeyfv/slopless/main/data/yandex_music.json',
     'https://cdn.jsdelivr.net/gh/alexeyfv/slopless@main/data/yandex_music.json',
@@ -132,16 +143,7 @@ class AiFilter {
   Future<void> _refresh(File cache, int epoch) async {
     for (final url in _sources) {
       try {
-        final response = await Dio(
-          BaseOptions(
-            connectTimeout: const Duration(seconds: 10),
-            receiveTimeout: const Duration(seconds: 30),
-            responseType: ResponseType.plain,
-            headers: const {
-              'User-Agent': 'mimikoPlayer/1.2.2 (+github.com/krinix1337)',
-            },
-          ),
-        ).get<String>(url);
+        final response = await _dio.get<String>(url);
         final raw = response.data;
         if (raw == null || raw.isEmpty) continue;
         final parsed = await Isolate.run(() => _parseAiArtists(raw));

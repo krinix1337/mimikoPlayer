@@ -370,6 +370,7 @@ class SoundCloudSource implements MusicSource {
       return StreamReady(
         target: StreamUrl(
           url: Uri.parse(mediaUrl),
+          headers: const {'User-Agent': SoundCloudApi.userAgent},
           expiresAt: expiresAt,
           cacheKey: track.ref.remoteId,
         ),

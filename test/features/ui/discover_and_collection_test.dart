@@ -42,6 +42,7 @@ class _NoopPlaylistSync extends PlaylistSyncController {
 class _TestPlayback implements PlaybackController {
   final _snapshots = StreamController<PlayerSnapshot>.broadcast();
   final List<List<String>> playQueueCalls = [];
+  final List<int> playQueueStartIndices = [];
 
   @override
   Stream<PlayerSnapshot> get snapshots => _snapshots.stream;
@@ -56,6 +57,7 @@ class _TestPlayback implements PlaybackController {
     Map<String, Object?>? sourceHint,
   }) async {
     playQueueCalls.add(localTrackIds);
+    playQueueStartIndices.add(startIndex);
   }
 
   @override
@@ -408,6 +410,72 @@ void main() {
       expect(find.text('Скачанное'), findsOneWidget);
       expect(find.text('Файлы'), findsOneWidget);
       expect(find.text('Нелюбимое'), findsOneWidget);
+      expect(errors, isEmpty);
+    },
+  );
+
+  testWidgets(
+    'тап по карточке в ленте «Любимого» передаёт в очередь все любимые треки, а не только 12 показанных',
+    (tester) async {
+      final errors = _captureErrors(tester);
+      tester.view.physicalSize = const Size(360, 640);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      final db = AppDatabase.forTesting(NativeDatabase.memory());
+      addTearDown(db.close);
+      final services = AppServices.forTesting(db: db);
+      addTearDown(services.dispose);
+      final playback = _TestPlayback();
+      addTearDown(playback.dispose);
+
+      final liked25 = [
+        for (var i = 0; i < 25; i++)
+          CollectionRow(
+            localTrackId: 'liked_$i',
+            title: 'Трек $i',
+            artist: 'Артист $i',
+            durationSec: 180,
+            source: SourceId.yandex,
+          ),
+      ];
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            appServicesProvider.overrideWithValue(services),
+            prefsProvider.overrideWith(
+              () => _TestPrefs(const Prefs(animations: AnimationsSpeed.off)),
+            ),
+            playbackControllerProvider.overrideWithValue(playback),
+            playlistSyncProvider.overrideWith(_NoopPlaylistSync.new),
+            yandexAuthStateProvider.overrideWith(
+              (_) => Stream.value(const AuthUnknown()),
+            ),
+            collectionProvider.overrideWith((_, kind) async {
+              return kind == CollectionKind.liked ? liked25 : const [];
+            }),
+            playlistsProvider.overrideWith((_) async => const []),
+            likedAlbumsProvider.overrideWith((_) async => const []),
+            topArtistsProvider.overrideWith((_) async => const []),
+          ],
+          child: _wrapScreen(
+            home: const CollectionScreen(),
+            locale: const Locale('ru'),
+            textScale: 1.0,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Трек 1'));
+      await tester.pump();
+
+      expect(playback.playQueueCalls, hasLength(1));
+      expect(playback.playQueueCalls.single, hasLength(25));
+      expect(playback.playQueueCalls.single.first, 'liked_0');
+      expect(playback.playQueueCalls.single.last, 'liked_24');
+      expect(playback.playQueueStartIndices, [1]);
       expect(errors, isEmpty);
     },
   );

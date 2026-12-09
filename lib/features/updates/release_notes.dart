@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../../theme/app_motion.dart';
 import '../../widgets/expressive_cards.dart';
 import '../../widgets/pressable.dart';
+import 'github_updater.dart';
 
 /// Минимальный Markdown для описаний релизов: заголовки, списки, код,
 /// жирный/курсив и ссылки. Полный парсер ради changelog'а не нужен.
@@ -465,9 +466,13 @@ enum _BlockKind { heading, paragraph, bullet, ordered, code, rule, image }
     r'^https://github\.com/([^/]+)/([^/]+)/blob/([^/]+)/([^?#]+)',
   ).firstMatch(url);
   if (blob == null || token.isEmpty) return (url: url, headers: const {});
+  final repo = '${blob.group(1)}/${blob.group(2)}';
+  if (repo.toLowerCase() != GithubUpdater.repository.toLowerCase()) {
+    return (url: url, headers: const {});
+  }
   return (
     url:
-        'https://api.github.com/repos/${blob.group(1)}/${blob.group(2)}'
+        'https://api.github.com/repos/$repo'
         '/contents/${blob.group(4)}?ref=${blob.group(3)}',
     headers: {
       'Authorization': 'Bearer $token',

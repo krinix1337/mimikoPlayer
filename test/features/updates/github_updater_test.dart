@@ -101,4 +101,77 @@ void main() {
     expect(release!.isNewerThan('1.4.2'), isTrue);
     expect(release.isNewerThan('1.4.3'), isFalse);
   });
+
+  test('отклоняет небезопасные имена APK и сторонние URL', () {
+    final traversal = UpdateRelease.fromReleaseJson({
+      'tag_name': 'v1.5.1',
+      'assets': [
+        {
+          'id': 1,
+          'name': '../evil.apk',
+          'url': 'https://api.github.com/assets/1',
+        },
+      ],
+    });
+    expect(traversal, isNull);
+
+    final foreignAsset = UpdateRelease.fromReleaseJson({
+      'tag_name': 'v1.5.1',
+      'assets': [
+        {
+          'id': 2,
+          'name': 'mimikoPlayer-1.5.1.apk',
+          'url': 'https://evil.example/mimikoPlayer.apk',
+        },
+      ],
+    });
+    expect(foreignAsset, isNull);
+
+    final badWebUrl = UpdateRelease.fromReleaseJson({
+      'tag_name': 'v1.5.1',
+      'html_url': 'javascript:alert(1)',
+      'assets': [
+        {
+          'id': 3,
+          'name': 'mimikoPlayer-1.5.1.apk',
+          'url': 'https://api.github.com/assets/3',
+        },
+      ],
+    });
+    expect(badWebUrl, isNotNull);
+    expect(badWebUrl!.webUrl, isNull);
+  });
+
+  test('findDownloaded находит уже скачанный APK с совпадающим SHA-256 и отсеивает битый', () async {
+    final root = await Directory.systemTemp.createTemp('mimiko_upd_cache_');
+    addTearDown(() => root.delete(recursive: true));
+    final sep = Platform.pathSeparator;
+    final updatesDir = Directory('${root.path}${sep}updates');
+    await updatesDir.create(recursive: true);
+
+    final bytes = [10, 20, 30, 40, 50];
+    final digest = sha256.convert(bytes).toString();
+    final apk = File('${updatesDir.path}${sep}mimikoPlayer-1.5.1.apk');
+    await apk.writeAsBytes(bytes);
+
+    final release = UpdateRelease(
+      version: '1.5.1',
+      tag: 'v1.5.1',
+      assetId: 7,
+      assetName: 'mimikoPlayer-1.5.1.apk',
+      assetApiUrl: 'https://api.github.com/assets/7',
+      size: bytes.length,
+      digest: 'sha256:$digest',
+    );
+
+    final found = await GithubUpdater.findDownloaded(release, rootDir: root);
+    expect(found?.path, apk.path);
+
+    // Если файл повреждён — findDownloaded его не возвращает.
+    await apk.writeAsBytes([1, 2, 3]);
+    expect(
+      await GithubUpdater.findDownloaded(release, rootDir: root),
+      isNull,
+    );
+  });
 }

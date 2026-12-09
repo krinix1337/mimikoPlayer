@@ -494,4 +494,110 @@ void main() {
       await auth.dispose();
     },
   );
+
+  test(
+    'waveMany пропускает excludeIds, переоткрывает зацикленную сессию и не дублирует хвост queue',
+    () async {
+      final db = AppDatabase.forTesting(NativeDatabase.memory());
+      addTearDown(db.close);
+      await db.authDao.save(
+        provider: YandexAuth.provider,
+        accessToken: 'fresh_tok',
+        refreshToken: 'ref_1',
+        expiresAtEpochMs: DateTime.now()
+            .add(const Duration(hours: 1))
+            .millisecondsSinceEpoch,
+        uid: '77',
+        login: 'u',
+      );
+
+      var newSessionCount = 0;
+      List<Object?>? sentQueue;
+      final apiDio = Dio(
+        BaseOptions(
+          baseUrl: 'https://api.music.yandex.net',
+          validateStatus: (s) => s != null && s < 600,
+        ),
+      );
+      final oauthDio = Dio(
+        BaseOptions(validateStatus: (s) => s != null && s < 600),
+      )..httpClientAdapter = oauthAdapter;
+      final api = YandexApi(token: 'fresh_tok', dio: apiDio);
+      apiDio.httpClientAdapter = _Adapter((opts) {
+        if (opts.path == '/rotor/session/new') {
+          newSessionCount++;
+          return _json({
+            'result': {
+              'radioSessionId': 'sess_$newSessionCount',
+              'batchId': 'b_$newSessionCount',
+              'sequence': [
+                {
+                  'track': {
+                    'id': newSessionCount == 1 ? '101' : '303',
+                    'title': 'T',
+                  },
+                },
+              ],
+            },
+          });
+        }
+        if (opts.path == '/rotor/session/sess_1/tracks') {
+          sentQueue = (opts.data as Map?)?['queue'] as List?;
+          // Первая сессия зациклилась на уже стоящем в очереди треке 101.
+          return _json({
+            'result': {
+              'radioSessionId': 'sess_1',
+              'batchId': 'b_dup',
+              'sequence': [
+                {
+                  'track': {'id': '101', 'title': 'Dup'},
+                },
+              ],
+            },
+          });
+        }
+        if (opts.path == '/rotor/session/sess_2/tracks') {
+          return _json({
+            'result': {
+              'radioSessionId': 'sess_2',
+              'batchId': 'b_2_next',
+              'sequence': [
+                {
+                  'track': {'id': '404', 'title': 'Fresh'},
+                },
+              ],
+            },
+          });
+        }
+        return _json({'result': 'ok'});
+      });
+
+      final auth = YandexAuth(db.authDao, api, oauth: oauthDio);
+      final source = YandexSource(api: api)..attachAuth(auth);
+
+      // Первый запуск открывает sess_1 с треком 101.
+      final first = await source.station.waveMany(
+        batches: 1,
+        target: 1,
+        freshSession: true,
+      );
+      expect(first.map((t) => t.ref.remoteId), ['101']);
+
+      // Докачка с excludeIds={101} и одинаковым queue/queueSeed.last:
+      // хвост не дублируется, sess_1 отдаёт только дубль -> переоткрывается sess_2.
+      final refill = await source.station.waveMany(
+        batches: 2,
+        target: 2,
+        queue: '101',
+        queueSeed: const ['99', '101'],
+        excludeIds: const {'101'},
+      );
+      expect(sentQueue, ['99', '101']);
+      expect(newSessionCount, 2);
+      expect(refill.map((t) => t.ref.remoteId), ['303', '404']);
+
+      await source.dispose();
+      await auth.dispose();
+    },
+  );
 }

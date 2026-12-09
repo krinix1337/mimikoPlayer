@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
 import '../../core/platform/mimiko_platform.dart';
@@ -66,7 +67,7 @@ class UpdateRelease {
     for (final asset in assets) {
       if (asset is Map &&
           asset['name'] is String &&
-          (asset['name']! as String).toLowerCase().endsWith('.apk')) {
+          GithubUpdater.isSafeAssetName(asset['name']! as String)) {
         apk = asset;
         break;
       }
@@ -74,7 +75,14 @@ class UpdateRelease {
     if (apk == null) return null;
     final url = apk['url'];
     final id = apk['id'];
-    if (url is! String || url.isEmpty || id is! num) return null;
+    if (url is! String || !GithubUpdater.isAllowedAssetUrl(url) || id is! num) {
+      return null;
+    }
+    final rawWebUrl = json['html_url'];
+    final webUrl =
+        rawWebUrl is String && GithubUpdater.isAllowedWebUrl(rawWebUrl)
+        ? rawWebUrl
+        : null;
     final notes = json['body'];
     return UpdateRelease(
       version: tag.trim().replaceFirst(RegExp(r'^v', caseSensitive: false), ''),
@@ -84,7 +92,7 @@ class UpdateRelease {
       assetApiUrl: url,
       size: (apk['size'] as num?)?.toInt() ?? 0,
       digest: apk['digest'] is String ? apk['digest']! as String : null,
-      webUrl: json['html_url'] is String ? json['html_url']! as String : null,
+      webUrl: webUrl,
       notes: notes is String && notes.trim().isNotEmpty ? notes.trim() : null,
     );
   }
@@ -154,7 +162,8 @@ int compareVersions(String a, String b) {
 /// Репозиторий открыт: релизы читаются без авторизации.
 class GithubUpdater {
   GithubUpdater({Dio? dio})
-    : _dio =
+    : _ownsDio = dio == null,
+      _dio =
           dio ??
           Dio(
             BaseOptions(
@@ -168,7 +177,44 @@ class GithubUpdater {
           );
 
   static const repository = 'krinix1337/mimikoPlayer';
+  static const _allowedAssetHosts = {
+    'api.github.com',
+    'github.com',
+    'objects.githubusercontent.com',
+    'release-assets.githubusercontent.com',
+  };
+
+  final bool _ownsDio;
   final Dio _dio;
+
+  /// Разрешены только односегментные имена APK без разделителей пути и `..`.
+  static bool isSafeAssetName(String name) {
+    final trimmed = name.trim();
+    if (trimmed.isEmpty || trimmed != name) return false;
+    if (!trimmed.toLowerCase().endsWith('.apk')) return false;
+    if (trimmed.contains('/') ||
+        trimmed.contains(r'\') ||
+        trimmed.contains('..')) {
+      return false;
+    }
+    return p.basename(trimmed) == trimmed;
+  }
+
+  static bool isAllowedAssetUrl(String raw) {
+    final uri = Uri.tryParse(raw);
+    if (uri == null || uri.scheme != 'https') return false;
+    return _allowedAssetHosts.contains(uri.host.toLowerCase());
+  }
+
+  static bool isAllowedWebUrl(String raw) {
+    final uri = Uri.tryParse(raw);
+    if (uri == null || uri.scheme != 'https') return false;
+    return uri.host.toLowerCase() == 'github.com';
+  }
+
+  void dispose() {
+    if (_ownsDio) _dio.close(force: true);
+  }
 
   /// Последний опубликованный релиз независимо от того, новее он или нет.
   /// Сравнение с установленной версией делает UI: так можно показать
@@ -180,24 +226,54 @@ class GithubUpdater {
     return release;
   }
 
+  /// Возвращает уже скачанный и проверенный по SHA-256 APK для [release],
+  /// если пользователь закрыл экран «Обновления» и вернулся позже.
+  static Future<File?> findDownloaded(
+    UpdateRelease release, {
+    Directory? rootDir,
+  }) async {
+    final digest = release.digest;
+    if (digest == null || digest.trim().isEmpty) return null;
+    if (!isSafeAssetName(release.assetName)) return null;
+    final root = rootDir ?? await getTemporaryDirectory();
+    final file = File(p.join(root.path, 'updates', release.assetName));
+    if (!await file.exists()) return null;
+    if (await file.length() == 0) return null;
+    if (!await verifyDigest(file, digest)) return null;
+    return file;
+  }
+
   Future<File> download({
     required UpdateRelease release,
     required void Function(int received, int total) onProgress,
     CancelToken? cancelToken,
+    bool reuseCached = true,
   }) async {
     final digest = release.digest;
     if (digest == null || digest.trim().isEmpty) {
       throw const UpdateException(UpdateFailure.noDigest);
     }
+    if (!isSafeAssetName(release.assetName) ||
+        !isAllowedAssetUrl(release.assetApiUrl)) {
+      throw const UpdateException(UpdateFailure.unknown, 'invalid release');
+    }
     final root = await getTemporaryDirectory();
-    final dir = Directory('${root.path}/updates');
+    if (reuseCached) {
+      final cached = await findDownloaded(release, rootDir: root);
+      if (cached != null) {
+        final size = await cached.length();
+        onProgress(size, size);
+        return cached;
+      }
+    }
+    final dir = Directory(p.join(root.path, 'updates'));
     await dir.create(recursive: true);
     await for (final entity in dir.list()) {
       if (entity is File && entity.path.toLowerCase().endsWith('.apk')) {
         await entity.delete();
       }
     }
-    final file = File('${dir.path}/${release.assetName}');
+    final file = File(p.join(dir.path, release.assetName));
     Future<void> cleanupPartial() async {
       if (await file.exists()) await file.delete();
     }
@@ -277,14 +353,17 @@ class GithubUpdater {
 /// Проверяется раз за запуск, когда открывают настройки; любая ошибка —
 /// просто «нет обновления», значок тогда не показывается.
 final updateAvailableProvider = FutureProvider<String?>((ref) async {
+  final updater = GithubUpdater();
   try {
     final installed = await MimikoPlatform.appVersion();
     if (installed.isEmpty) return null;
-    final latest = await GithubUpdater().latest();
+    final latest = await updater.latest();
     return latest != null && latest.isNewerThan(installed)
         ? latest.version
         : null;
   } on Object {
     return null;
+  } finally {
+    updater.dispose();
   }
 });

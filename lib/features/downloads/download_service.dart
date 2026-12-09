@@ -208,6 +208,18 @@ class DownloadService {
     return const DownloadException('Ни один источник не отдал поток');
   }
 
+  static const int maxHlsSegments = 2000;
+
+  /// Разрешены только HTTPS-ссылки (и loopback HTTP для локальных тестов).
+  static bool isAllowedHlsUri(Uri uri) {
+    if (uri.scheme == 'https') return uri.host.isNotEmpty;
+    if (uri.scheme == 'http') {
+      final host = uri.host.toLowerCase();
+      return host == '127.0.0.1' || host == 'localhost' || host == '::1';
+    }
+    return false;
+  }
+
   /// Закачка HLS-потока: плейлист → init-сегмент (если есть) и сегменты по
   /// порядку в один файл. MP3-сегменты склеиваются в обычный mp3, fMP4 — в
   /// m4a. Зашифрованные потоки (EXT-X-KEY) не трогаем. Докачки с обрыва нет:
@@ -227,6 +239,9 @@ class DownloadService {
     Dio? dio,
   }) async {
     final client = dio ?? _dio;
+    if (!isAllowedHlsUri(url)) {
+      throw const DownloadException('Недопустимая ссылка HLS-плейлиста');
+    }
     Future<Response<T>> get<T>(Uri target, ResponseType type) async {
       try {
         return await client.get<T>(
@@ -253,9 +268,24 @@ class DownloadService {
       final trimmed = line.trim();
       if (trimmed.startsWith('#EXT-X-MAP')) {
         final uri = RegExp(r'URI="([^"]+)"').firstMatch(trimmed)?.group(1);
-        if (uri != null) init = url.resolve(uri);
+        if (uri != null) {
+          final resolved = url.resolve(uri);
+          if (!isAllowedHlsUri(resolved)) {
+            throw const DownloadException('Недопустимая ссылка в HLS-плейлисте');
+          }
+          init = resolved;
+        }
       } else if (trimmed.isNotEmpty && !trimmed.startsWith('#')) {
-        segments.add(url.resolve(trimmed));
+        final resolved = url.resolve(trimmed);
+        if (!isAllowedHlsUri(resolved)) {
+          throw const DownloadException('Недопустимая ссылка в HLS-плейлисте');
+        }
+        segments.add(resolved);
+        if (segments.length > maxHlsSegments) {
+          throw const DownloadException(
+            'Слишком много сегментов в HLS-плейлисте',
+          );
+        }
       }
     }
     if (segments.isEmpty) {

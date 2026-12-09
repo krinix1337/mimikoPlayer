@@ -10,6 +10,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'app_providers.dart';
 import 'app_services.dart';
 import 'core/links/yandex_playlist_link.dart';
+import 'core/logging/app_logger.dart';
 import 'core/prefs/prefs.dart';
 import 'core/sources/source_dto.dart';
 import 'core/platform/mimiko_platform.dart';
@@ -57,7 +58,9 @@ class _MimikoAppState extends ConsumerState<MimikoApp>
         // Обложки для коллекции кладём в дисковый кэш заранее: при открытии
         // вкладки не должно быть серых квадратов и второй прогрузки.
         unawaited(
-          ref.read(collectionWarmupProvider.future).catchError((Object _) {}),
+          ref.read(collectionWarmupProvider.future).catchError((Object error) {
+            AppLogger.instance.warn('прогрев коллекции: $error');
+          }),
         );
         try {
           await ref.read(librarySyncProvider.future);
@@ -68,10 +71,12 @@ class _MimikoAppState extends ConsumerState<MimikoApp>
         // Обложки у треков, скачанных до локальных картинок: подтягиваем фоном,
         // чтобы «Скачанное» не пустело офлайн.
         unawaited(
-          ref
-              .read(downloadControllerProvider.notifier)
-              .backfillCovers()
-              .catchError((Object _) => 0),
+          ref.read(downloadControllerProvider.notifier).backfillCovers().catchError(
+            (Object error) {
+              AppLogger.instance.warn('докачка обложек: $error');
+              return 0;
+            },
+          ),
         );
         unawaited(reimportPlaylistsOnce(ref));
         final downloads = ref.read(downloadControllerProvider.notifier);

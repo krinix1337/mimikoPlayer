@@ -80,4 +80,22 @@ void main() {
     expect(find.byIcon(Icons.check_rounded), findsOneWidget);
     expect(find.text('1'), findsOneWidget);
   });
+
+  test('releaseImageSource добавляет токен только для своего репозитория', () {
+    final own = releaseImageSource(
+      'https://github.com/krinix1337/mimikoPlayer/blob/main/docs/banner.png',
+      'secret-token',
+    );
+    expect(
+      own.url,
+      'https://api.github.com/repos/krinix1337/mimikoPlayer/contents/docs/banner.png?ref=main',
+    );
+    expect(own.headers['Authorization'], 'Bearer secret-token');
+
+    final foreignUrl =
+        'https://github.com/other/repo/blob/main/docs/banner.png';
+    final foreign = releaseImageSource(foreignUrl, 'secret-token');
+    expect(foreign.url, foreignUrl);
+    expect(foreign.headers, isEmpty);
+  });
 }

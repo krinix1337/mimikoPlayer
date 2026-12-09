@@ -12,7 +12,31 @@ class YandexStation {
   final YandexApi _api;
   final Map<String, String> _sessionIds = {};
   final Map<String, String> _batchIds = {};
+  final Map<String, List<String>> _sessionHistory = {};
   final Map<String, ({String sessionId, String? batchId})> _trackSessions = {};
+
+  void _clearSession(String station) {
+    _sessionIds.remove(station);
+    _sessionHistory.remove(station);
+  }
+
+  void _recordSessionHistory(
+    String station,
+    List<SourceTrack> tracks, {
+    bool reset = false,
+  }) {
+    final list = reset
+        ? (_sessionHistory[station] = <String>[])
+        : _sessionHistory.putIfAbsent(station, () => <String>[]);
+    final seen = list.toSet();
+    for (final track in tracks) {
+      final id = track.ref.remoteId;
+      if (id.isNotEmpty && seen.add(id)) list.add(id);
+    }
+    if (list.length > 120) {
+      list.removeRange(0, list.length - 120);
+    }
+  }
 
   void _rememberBatch(
     String station,
@@ -124,8 +148,15 @@ class YandexStation {
     ];
   }
 
-  static List<String> _tailIds(List<String> ids, [int limit = 5]) =>
-      ids.length <= limit ? List<String>.of(ids) : ids.sublist(ids.length - limit);
+  static List<String> _tailIds(List<String> ids, [int limit = 50]) {
+    final deduped = <String>[];
+    final seen = <String>{};
+    for (var i = ids.length - 1; i >= 0 && deduped.length < limit; i--) {
+      final id = ids[i];
+      if (id.isNotEmpty && seen.add(id)) deduped.add(id);
+    }
+    return deduped.reversed.toList();
+  }
 
   Future<List<SourceTrack>?> _startSession(String station) async {
     final result = await _api.post(
@@ -135,7 +166,13 @@ class YandexStation {
         'includeTracksInResponse': true,
       },
     );
-    if (!result.isOk) return null;
+    if (!result.isOk) {
+      AppLogger.instance.warn(
+        'rotor session new $station failed: '
+        'status=${result.failure?.httpStatus} ${result.failure?.message ?? ''}',
+      );
+      return null;
+    }
     final map = result.asMap;
     final sessionId = map?['radioSessionId']?.toString();
     final tracks = _parseSequence(map?['sequence']);
@@ -144,6 +181,7 @@ class YandexStation {
     }
     final batchId = map?['batchId']?.toString();
     _rememberBatch(station, batchId, tracks, sessionId: sessionId);
+    _recordSessionHistory(station, tracks, reset: true);
     AppLogger.instance.info(
       'rotor session new: station=$station session=$sessionId '
       'tracks=${tracks.length} batchId=$batchId',
@@ -156,14 +194,19 @@ class YandexStation {
     String sessionId,
     List<String> queue,
   ) async {
+    final payloadQueue = _tailIds(queue);
     final result = await _api.post(
       '/rotor/session/$sessionId/tracks',
-      body: {'queue': _tailIds(queue)},
+      body: {'queue': payloadQueue},
     );
     if (!result.isOk) {
       final status = result.failure?.httpStatus;
-      if (status == 404 || status == 410) {
-        _sessionIds.remove(station);
+      AppLogger.instance.warn(
+        'rotor session tracks $station ($sessionId) failed: '
+        'status=$status ${result.failure?.message ?? ''}',
+      );
+      if (status == 400 || status == 404 || status == 410 || status == 422) {
+        _clearSession(station);
       }
       return null;
     }
@@ -172,9 +215,10 @@ class YandexStation {
     if (tracks.isEmpty) return const [];
     final batchId = map?['batchId']?.toString();
     _rememberBatch(station, batchId, tracks, sessionId: sessionId);
+    _recordSessionHistory(station, tracks);
     AppLogger.instance.info(
       'rotor session tracks: station=$station session=$sessionId '
-      'queue=${queue.length} tracks=${tracks.length} batchId=$batchId',
+      'queue=${payloadQueue.length} tracks=${tracks.length} batchId=$batchId',
     );
     return tracks;
   }
@@ -212,61 +256,82 @@ class YandexStation {
     String? queue,
     bool freshSession = false,
     List<String> queueSeed = const [],
+    Set<String> excludeIds = const {},
   }) async {
-    final seen = <String>{};
+    final seen = <String>{...excludeIds};
     final tracks = <SourceTrack>[];
 
-    if (freshSession) _sessionIds.remove(station);
+    if (freshSession) _clearSession(station);
 
     final trySession =
         !station.startsWith('playlist:') &&
         (freshSession || _sessionIds[station] != null || queue == null);
 
+    int collect(List<SourceTrack> batch, List<String> history) {
+      var added = 0;
+      for (final track in batch) {
+        final remoteId = track.ref.remoteId;
+        if (history.isEmpty || history.last != remoteId) {
+          history.add(remoteId);
+        }
+        if (!seen.add(remoteId)) continue;
+        tracks.add(track);
+        added++;
+        if (tracks.length >= target) break;
+      }
+      return added;
+    }
+
     if (trySession) {
-      final history = <String>[
+      // Передаём не только хвост текущей очереди, но и всё, что ротор уже
+      // выдал в этой сессии (включая треки, отсеянные фильтром коллекции),
+      // иначе на следующей докачке сервер присылает те же отфильтрованные треки.
+      final history = _tailIds([
+        ...?_sessionHistory[station],
         ...queueSeed,
         if (queue != null && queue.isNotEmpty) queue,
-      ];
+      ]);
       var sessionId = _sessionIds[station];
       var remainingBatches = batches;
+      var reopened = false;
       if (sessionId == null) {
+        reopened = true;
         final first = await _startSession(station);
         sessionId = _sessionIds[station];
         if (first != null && first.isNotEmpty && sessionId != null) {
           remainingBatches--;
-          for (final track in first) {
-            history.add(track.ref.remoteId);
-            if (seen.add(track.ref.remoteId)) {
-              tracks.add(track);
-              if (tracks.length >= target) return tracks;
-            }
-          }
+          collect(first, history);
+          if (tracks.length >= target) return tracks;
         }
       }
       for (var i = 0; i < remainingBatches && tracks.length < target; i++) {
         final activeId = sessionId;
         if (activeId == null) break;
         var batch = await _sessionTracks(station, activeId, history);
-        if (batch == null && tracks.isEmpty) {
-          // Истёкшая сессия на сервере: открываем новую и повторяем один раз.
+        var added = batch == null || batch.isEmpty
+            ? 0
+            : collect(batch, history);
+        if (added == 0 && tracks.isEmpty && !reopened) {
+          // Сессия истекла, вернула ошибку или зациклилась на уже стоящих в
+          // очереди треках: переоткрываем свежую сессию один раз.
+          reopened = true;
+          _clearSession(station);
           batch = await _startSession(station);
           sessionId = _sessionIds[station];
+          if (batch != null && batch.isNotEmpty && sessionId != null) {
+            added = collect(batch, history);
+          }
         }
-        if (batch == null || batch.isEmpty || sessionId == null) break;
-        var added = 0;
-        for (final track in batch) {
-          history.add(track.ref.remoteId);
-          if (!seen.add(track.ref.remoteId)) continue;
-          tracks.add(track);
-          added++;
-          if (tracks.length >= target) return tracks;
+        if (tracks.length >= target) return tracks;
+        if (batch == null || batch.isEmpty || sessionId == null || added == 0) {
+          break;
         }
-        if (added == 0) break;
       }
       if (tracks.isNotEmpty) return tracks;
     }
 
     var cursor = queue;
+    var retriedFreshLegacy = false;
     for (var i = 0; i < batches && tracks.length < target; i++) {
       final batch = await wave(station: station, queue: cursor);
       if (batch.isEmpty) break;
@@ -277,8 +342,20 @@ class YandexStation {
         added++;
         if (tracks.length >= target) return tracks;
       }
-      if (added == 0) break;
-      cursor = batch.last.ref.remoteId;
+      final nextCursor = batch.last.ref.remoteId;
+      if (added == 0) {
+        if (nextCursor != cursor) {
+          cursor = nextCursor;
+          continue;
+        }
+        if (tracks.isEmpty && cursor != null && !retriedFreshLegacy) {
+          retriedFreshLegacy = true;
+          cursor = null;
+          continue;
+        }
+        break;
+      }
+      cursor = nextCursor;
     }
     return tracks;
   }

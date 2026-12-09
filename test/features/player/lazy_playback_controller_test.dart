@@ -122,4 +122,23 @@ void main() {
       expect(seen.any((s) => s.playing), isTrue);
     },
   );
+
+  test(
+    'dispose до attach завершает отложенные команды и игнорирует поздний attach',
+    () async {
+      final lazy = LazyPlaybackController();
+      final pending = lazy.togglePlay();
+
+      await lazy.dispose();
+      await expectLater(pending, completes);
+
+      final mock = _MockPlaybackController(const PlayerSnapshot());
+      addTearDown(mock.dispose);
+      lazy.attach(mock);
+      await lazy.skipNext();
+
+      expect(lazy.isAttached, isFalse);
+      expect(mock.calls, isEmpty);
+    },
+  );
 }

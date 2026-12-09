@@ -120,15 +120,21 @@ class MusicBackgroundAudioHandler extends BaseAudioHandler
   bool _focusLost = false;
   DateTime? _interruptedAt;
   Timer? _resumeTimer;
+  StreamSubscription<AudioInterruptionEvent>? _interruptionSub;
+  StreamSubscription<void>? _becomingNoisySub;
   static const Duration _shortInterruption = Duration(seconds: 6);
 
   Future<void> _bindAudioSession() async {
     try {
       final session = await AudioSession.instance;
       await session.configure(const AudioSessionConfiguration.music());
-      session.interruptionEventStream.listen(_onInterruption);
+      await _interruptionSub?.cancel();
+      await _becomingNoisySub?.cancel();
+      _interruptionSub = session.interruptionEventStream.listen(
+        _onInterruption,
+      );
       // Выдернули наушники — пауза, а не музыка из динамика.
-      session.becomingNoisyEventStream.listen((_) {
+      _becomingNoisySub = session.becomingNoisyEventStream.listen((_) {
         if (_wantPlaying) unawaited(pause());
       });
     } on Object catch (error) {
@@ -1620,10 +1626,10 @@ class MusicBackgroundAudioHandler extends BaseAudioHandler
   }
 
   /// Фоновая докачка волны, пока очередь ещё играет. Один запрос за раз,
-  /// пока впереди меньше 15 треков.
+  /// пока впереди меньше 20 треков.
   Future<void> _prefetchRadio() async {
     if (_sourceHint?['kind'] != 'radio') return;
-    if (_queue.remainingAfterCurrent >= 15) return;
+    if (_queue.remainingAfterCurrent >= 20) return;
     await _refillRadio();
   }
 
@@ -1756,73 +1762,151 @@ class MusicBackgroundAudioHandler extends BaseAudioHandler
 
     final station = '${_sourceHint?['station'] ?? 'user:onyourwave'}';
     try {
-      final soundCloud =
-          _sourceHint?['soundcloud'] == true &&
-          !station.startsWith('playlist:');
-      final fromSoundCloud = soundCloud
-          ? await _soundCloudRefill()
-          : const <SourceTrack>[];
-      final tailIds = await _lastYandexTrackIds();
-      final fetched = fromSoundCloud.isNotEmpty
-          ? fromSoundCloud
-          : station.startsWith('playlist:')
-          ? (List<SourceTrack>.of(
-              await source.playlistTracks(station.substring(9)),
-            )..shuffle())
-          : await source.station.waveMany(
-              station: station,
-              batches: 3,
-              target: 20,
-              queue: tailIds.isEmpty ? null : tailIds.last,
-              queueSeed: tailIds,
-            );
+      await source.warmUp();
       if (_services.hideAiTracks) {
         // Волна может стартовать раньше, чем фоновая загрузка списка.
         await AiFilter.instance.ensureLoaded();
       }
-      final tracks = _services.hideAiTracks
-          ? [
-              for (final track in fetched)
-                if (!AiFilter.instance.isAiTrack(track)) track,
-            ]
-          : fetched;
-      if (tracks.isEmpty) return false;
-      final ids = await _services.db.tracksDao.ingestAll(tracks);
-      final disliked = await _services.db.libraryDao.dislikedAmong(ids);
       final cachedDiversity = source.station.cachedSettings?.diversity;
       final allowCollection =
           station == 'playlist:1731735008:1002' ||
           (cachedDiversity != null
               ? cachedDiversity == 'favorite'
               : _sourceHint?['allowCollection'] == true);
-      final downloaded = allowCollection
-          ? const <String>{}
-          : await _services.db.streamsDao.downloadedTrackIds(among: ids);
-      final collection = allowCollection
-          ? const <String>{}
-          : await _services.db.libraryDao.inCollectionAmong(ids);
       final recent = await _services.db.historyDao.recentlyHeardIds(
         limit: 500,
         minPlayedMs: 10000,
       );
-      // Уже стоящие в очереди треки исключаем сразу, чтобы minFresh не
-      // расходовался на дубли, которые всё равно отбросит appendBatch.
-      final picked = pickWaveIndexes(
-        tracks: tracks,
-        ids: ids,
-        recent: recent,
-        disliked: {...disliked, ..._queue.items},
-        downloaded: downloaded,
-        collection: collection,
-        minFresh: 6,
-        allowCollectionFallback: allowCollection,
-      );
-      AppLogger.instance.info(
-        'докачка волны $station: добавлено=${picked.length}/${tracks.length} '
-        '(collection=${collection.length} downloaded=${downloaded.length})',
-      );
-      final playableIds = [for (final i in picked) ids[i]];
-      if (!_queue.appendBatch(playableIds, moveToFirstNew: false)) {
+
+      Future<List<String>> selectPlayable(
+        List<SourceTrack> fetched, {
+        required bool allowCollectionFallback,
+      }) async {
+        final tracks = _services.hideAiTracks
+            ? [
+                for (final track in fetched)
+                  if (!AiFilter.instance.isAiTrack(track)) track,
+              ]
+            : fetched;
+        if (tracks.isEmpty) return const [];
+        final ids = await _services.db.tracksDao.ingestAll(tracks);
+        final disliked = await _services.db.libraryDao.dislikedAmong(ids);
+        final downloaded = allowCollectionFallback
+            ? const <String>{}
+            : await _services.db.streamsDao.downloadedTrackIds(among: ids);
+        final collection = allowCollectionFallback
+            ? const <String>{}
+            : await _services.db.libraryDao.inCollectionAmong(ids);
+        // Уже стоящие в очереди треки исключаем сразу, чтобы minFresh не
+        // расходовался на дубли, которые всё равно отбросит appendBatch.
+        final picked = pickWaveIndexes(
+          tracks: tracks,
+          ids: ids,
+          recent: recent,
+          disliked: {...disliked, ..._queue.items},
+          downloaded: downloaded,
+          collection: collection,
+          minFresh: 6,
+          allowCollectionFallback: allowCollectionFallback,
+        );
+        AppLogger.instance.info(
+          'докачка волны $station: добавлено=${picked.length}/${tracks.length} '
+          '(collection=${collection.length} downloaded=${downloaded.length})',
+        );
+        return [for (final i in picked) ids[i]];
+      }
+
+      final soundCloud =
+          _sourceHint?['soundcloud'] == true &&
+          !station.startsWith('playlist:');
+      var playableIds = const <String>[];
+      if (soundCloud) {
+        final fromSoundCloud = await _soundCloudRefill();
+        if (fromSoundCloud.isNotEmpty) {
+          playableIds = await selectPlayable(
+            fromSoundCloud,
+            allowCollectionFallback: allowCollection,
+          );
+        }
+      }
+
+      if (playableIds.isEmpty) {
+        final tailIds = await _lastYandexTrackIds();
+        final queuedRemoteIds = (await _services.db.tracksDao.remoteIdsOf(
+          _queue.items,
+          SourceId.yandex,
+        )).values.toSet();
+        final fetched = station.startsWith('playlist:')
+            ? (List<SourceTrack>.of(
+                await source.playlistTracks(station.substring(9)),
+              )..shuffle())
+            : await source.station.waveMany(
+                station: station,
+                batches: 4,
+                target: 20,
+                queue: tailIds.isEmpty ? null : tailIds.last,
+                queueSeed: tailIds,
+                excludeIds: queuedRemoteIds,
+              );
+        playableIds = await selectPlayable(
+          fetched,
+          allowCollectionFallback: allowCollection,
+        );
+        // Если большая часть пачки ушла в фильтр коллекции/недавних и набралось
+        // меньше 6 треков, добираем ещё один проход в той же сессии (уже с
+        // накопленной историей ротора), а если совсем 0 — переоткрываем сессию.
+        if (playableIds.length < 6 && !station.startsWith('playlist:')) {
+          final triedRemoteIds = {
+            ...queuedRemoteIds,
+            for (final track in fetched) track.ref.remoteId,
+          };
+          final extra = await source.station.waveMany(
+            station: station,
+            batches: 4,
+            target: 20,
+            queue: tailIds.isEmpty ? null : tailIds.last,
+            queueSeed: tailIds,
+            freshSession: playableIds.isEmpty && fetched.isEmpty,
+            excludeIds: triedRemoteIds,
+          );
+          final combined = [
+            ...fetched,
+            for (final track in extra)
+              if (triedRemoteIds.add(track.ref.remoteId)) track,
+          ];
+          if (combined.length > fetched.length) {
+            playableIds = await selectPlayable(
+              combined,
+              allowCollectionFallback: allowCollection,
+            );
+          }
+          if (playableIds.isEmpty) {
+            final fresh = await source.station.waveMany(
+              station: station,
+              batches: 4,
+              target: 20,
+              freshSession: true,
+              excludeIds: triedRemoteIds,
+            );
+            playableIds = await selectPlayable(
+              fresh,
+              allowCollectionFallback: allowCollection,
+            );
+            if (playableIds.isEmpty && !allowCollection) {
+              final all = [...combined, ...fresh];
+              if (all.isNotEmpty) {
+                playableIds = await selectPlayable(
+                  all,
+                  allowCollectionFallback: true,
+                );
+              }
+            }
+          }
+        }
+      }
+
+      if (playableIds.isEmpty ||
+          !_queue.appendBatch(playableIds, moveToFirstNew: false)) {
         // Ротор вернул то же самое — пробуем ещё раз на следующем треке.
         return false;
       }
@@ -1841,21 +1925,19 @@ class MusicBackgroundAudioHandler extends BaseAudioHandler
     }
   }
 
-  /// Хвост Яндекса в текущей очереди: сессия ротора получает контекст без
-  /// зацикливания на одном треке.
+  /// Хвост Яндекса в текущей очереди: передаём до 50 последних треков, чтобы
+  /// сессия ротора не повторяла уже выданные в этой же волне треки.
   Future<List<String>> _lastYandexTrackIds() async {
     final order = _queue.displayOrder;
-    final ids = <String>[];
-    for (var i = order.length - 1; i >= 0 && i >= order.length - 5; i--) {
-      final variants = await _services.db.tracksDao.variantsOf(order[i]);
-      for (final variant in variants) {
-        if (variant.ref.source == SourceId.yandex) {
-          ids.add(variant.ref.remoteId);
-          break;
-        }
-      }
-    }
-    return ids.reversed.toList();
+    final slice = order.length <= 50 ? order : order.sublist(order.length - 50);
+    if (slice.isEmpty) return const [];
+    final remoteByLocal = await _services.db.tracksDao.remoteIdsOf(
+      slice,
+      SourceId.yandex,
+    );
+    return [
+      for (final localId in slice) ?remoteByLocal[localId],
+    ];
   }
 
   /// Отчёты о прослушанном идут в фоне и строго по очереди. Раньше каждый
@@ -2295,6 +2377,11 @@ class MusicBackgroundAudioHandler extends BaseAudioHandler
     _sleepTimer?.cancel();
     _snapshotTimer?.cancel();
     _periodicSnapshot?.cancel();
+    _resumeTimer?.cancel();
+    await _interruptionSub?.cancel();
+    _interruptionSub = null;
+    await _becomingNoisySub?.cancel();
+    _becomingNoisySub = null;
     _services.onEqualizerChanged = null;
     _killOutgoing();
     _unbindPlayer();

@@ -49,22 +49,21 @@ Future<void> playRemoteTracks(
   final services = ref.read(appServicesProvider);
   final controller = ref.read(playbackControllerProvider);
   final ids = await services.db.tracksDao.ingestAll(tracks);
-  unawaited(
-    controller
-        .playQueue(
-          ids,
-          startIndex: shuffle ? shuffleStartIndex(tracks.length) : startIndex,
-          sourceHint: {
-            'kind': kind,
-            if (title != null && title.isNotEmpty) 'title': title,
-          },
-        )
-        .then((_) {
-          if (shuffle) {
-            return controller.setShuffle(PlaybackShuffle.shuffled);
-          }
-        }),
-  );
+  Future<void> start() async {
+    if (shuffle) {
+      await controller.setShuffle(PlaybackShuffle.shuffled);
+    }
+    await controller.playQueue(
+      ids,
+      startIndex: shuffle ? shuffleStartIndex(tracks.length) : startIndex,
+      sourceHint: {
+        'kind': kind,
+        if (title != null && title.isNotEmpty) 'title': title,
+      },
+    );
+  }
+
+  unawaited(start());
   openPlayerAfterPlay(router);
 }
 

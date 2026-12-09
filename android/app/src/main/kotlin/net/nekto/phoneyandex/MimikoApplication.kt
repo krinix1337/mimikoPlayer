@@ -200,10 +200,13 @@ class MimikoApplication : Application(), MimikoNativePlugin.HostBridge {
         val params = window.attributes
         val display = displayOrNull(activity) ?: return
         val current = display.supportedModes
+        val activeMode = display.mode
+        val sameResolution = current.filter {
+            it.physicalWidth == activeMode.physicalWidth &&
+                it.physicalHeight == activeMode.physicalHeight
+        }.ifEmpty { current.toList() }
         val best = if (hz > 0f) {
-            current
-                .filter { kotlin.math.abs(it.refreshRate - hz) < 1f || it.refreshRate >= hz - 1f }
-                .maxByOrNull { it.refreshRate }
+            sameResolution.minByOrNull { kotlin.math.abs(it.refreshRate - hz) }
         } else {
             null
         }
@@ -331,8 +334,16 @@ class MimikoApplication : Application(), MimikoNativePlugin.HostBridge {
     }.getOrDefault("")
 
     private fun installApk(activity: Activity?, path: String): Boolean {
-        val file = File(path)
-        if (!file.exists() || file.length() == 0L) return false
+        val updatesDir = runCatching { File(cacheDir, "updates").canonicalFile }.getOrNull()
+            ?: return false
+        val file = runCatching { File(path).canonicalFile }.getOrNull() ?: return false
+        val allowedPrefix = updatesDir.path + File.separator
+        if (!file.path.startsWith(allowedPrefix) ||
+            !file.name.endsWith(".apk", ignoreCase = true)
+        ) {
+            return false
+        }
+        if (!file.exists() || !file.isFile || file.length() == 0L) return false
         if (Build.VERSION.SDK_INT >= 26 && !packageManager.canRequestPackageInstalls()) {
             runCatching {
                 val permIntent = Intent(

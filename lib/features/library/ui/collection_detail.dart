@@ -383,19 +383,18 @@ class _CollectionKindScreenState extends ConsumerState<CollectionKindScreen> {
         context,
       ).collectionDownloaded,
     };
-    unawaited(
-      controller
-          .playQueue(
-            [for (final row in rows) row.localTrackId],
-            startIndex: shuffle ? shuffleStartIndex(rows.length) : index,
-            sourceHint: {'kind': kind.name, 'title': title},
-          )
-          .then((_) {
-            if (shuffle) {
-              return controller.setShuffle(PlaybackShuffle.shuffled);
-            }
-          }),
-    );
+    Future<void> start() async {
+      if (shuffle) {
+        await controller.setShuffle(PlaybackShuffle.shuffled);
+      }
+      await controller.playQueue(
+        [for (final row in rows) row.localTrackId],
+        startIndex: shuffle ? shuffleStartIndex(rows.length) : index,
+        sourceHint: {'kind': kind.name, 'title': title},
+      );
+    }
+
+    unawaited(start());
     openPlayerAfterPlay(router);
   }
 }
@@ -1394,23 +1393,22 @@ class _PlaylistScreenState extends ConsumerState<PlaylistScreen> {
   }) async {
     final router = GoRouter.of(context);
     final controller = ref.read(playbackControllerProvider);
-    unawaited(
-      controller
-          .playQueue(
-            [for (final row in rows) row.localTrackId],
-            startIndex: shuffle ? shuffleStartIndex(rows.length) : index,
-            sourceHint: {
-              'kind': 'playlist',
-              'playlist': widget.playlistId,
-              'title': title,
-            },
-          )
-          .then((_) {
-            if (shuffle) {
-              return controller.setShuffle(PlaybackShuffle.shuffled);
-            }
-          }),
-    );
+    Future<void> start() async {
+      if (shuffle) {
+        await controller.setShuffle(PlaybackShuffle.shuffled);
+      }
+      await controller.playQueue(
+        [for (final row in rows) row.localTrackId],
+        startIndex: shuffle ? shuffleStartIndex(rows.length) : index,
+        sourceHint: {
+          'kind': 'playlist',
+          'playlist': widget.playlistId,
+          'title': title,
+        },
+      );
+    }
+
+    unawaited(start());
     openPlayerAfterPlay(router);
   }
 

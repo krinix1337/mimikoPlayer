@@ -110,8 +110,8 @@ final waveTracksProvider = FutureProvider<List<WaveTrack>>((ref) async {
         )..shuffle())
       : await source.station.waveMany(
           station: station,
-          batches: 4,
-          target: 20,
+          batches: 5,
+          target: 25,
           freshSession: true,
         );
   if (base.isEmpty) {
@@ -164,9 +164,10 @@ final waveTracksProvider = FutureProvider<List<WaveTrack>>((ref) async {
     // ещё пачку в той же сессии ротора, чтобы не подмешивать лайки назад.
     final extra = await source.station.waveMany(
       station: station,
-      batches: 2,
-      target: 15,
+      batches: 3,
+      target: 20,
       queueSeed: [for (final t in base) t.ref.remoteId],
+      excludeIds: {for (final t in base) t.ref.remoteId},
     );
     if (extra.isNotEmpty) {
       final seenIds = {for (final t in fetched) t.ref.remoteId};

@@ -99,6 +99,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
   int? _pendingTarget;
   int _currentBaseIndex = -1;
   int _swipeToken = 0;
+  Timer? _optimisticResetTimer;
   bool _dragging = false;
   String? _lastTrackId;
   int _lastIndex = -1;
@@ -160,6 +161,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
 
   @override
   void dispose() {
+    _optimisticResetTimer?.cancel();
     showLyrics.dispose();
     _dismissAnim.dispose();
     _settle.dispose();
@@ -484,7 +486,8 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen>
     _optimisticIndex = neighborIndex;
     _settling = true;
     unawaited(controller.skipToIndex(neighborIndex));
-    Timer(const Duration(milliseconds: 2500), () {
+    _optimisticResetTimer?.cancel();
+    _optimisticResetTimer = Timer(const Duration(milliseconds: 2500), () {
       if (!mounted || token != _swipeToken || _optimisticIndex == null) return;
       setState(() => _optimisticIndex = null);
     });
@@ -1432,6 +1435,7 @@ class _QueueSheetBodyState extends ConsumerState<_QueueSheetBody> {
   final GlobalKey _currentRow = GlobalKey();
   bool _scrolledToCurrent = false;
   bool _loadingMore = false;
+  DateTime? _lastLoadMoreAt;
   List<CollectionRow>? _cachedRows;
 
   /// В длинной очереди текущий трек мог стоять пятисотым, а лист всегда
@@ -1456,6 +1460,12 @@ class _QueueSheetBodyState extends ConsumerState<_QueueSheetBody> {
 
   void _triggerLoadMore() {
     if (_loadingMore) return;
+    final last = _lastLoadMoreAt;
+    if (last != null &&
+        DateTime.now().difference(last) < const Duration(milliseconds: 1200)) {
+      return;
+    }
+    _lastLoadMoreAt = DateTime.now();
     setState(() => _loadingMore = true);
     unawaited(
       ref.read(playbackControllerProvider).loadMoreRadio().whenComplete(() {
@@ -1534,9 +1544,13 @@ class _QueueSheetBodyState extends ConsumerState<_QueueSheetBody> {
     if (!isRadio) return list;
     return NotificationListener<ScrollNotification>(
       onNotification: (notification) {
-        if (!_loadingMore &&
+        final nearBottom =
             notification.metrics.pixels > 0 &&
-            notification.metrics.extentAfter < 280) {
+            notification.metrics.extentAfter < 280;
+        final pulledBottom =
+            notification is OverscrollNotification &&
+            notification.overscroll > 0;
+        if (!_loadingMore && (nearBottom || pulledBottom)) {
           _triggerLoadMore();
         }
         return false;
